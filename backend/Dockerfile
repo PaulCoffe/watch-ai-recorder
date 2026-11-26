@@ -1,5 +1,7 @@
 FROM python:3.12-slim
 
+ARG INSTALL_DIARIZATION=false
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1
@@ -10,8 +12,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt requirements-diarization.txt ./
+RUN pip install --no-cache-dir -r requirements.txt && \
+    if [ "$INSTALL_DIARIZATION" = "true" ]; then \
+      pip install --no-cache-dir -r requirements-diarization.txt; \
+    fi
 
 COPY app ./app
 

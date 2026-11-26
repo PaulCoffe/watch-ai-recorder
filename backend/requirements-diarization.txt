@@ -1,0 +1,5 @@
+# Optional heavy multi-speaker diarization dependencies (pyannote/speaker-diarization-3.1).
+# Install via: docker build --build-arg INSTALL_DIARIZATION=true .
+torch>=2.3.0,<3.0.0
+torchaudio>=2.3.0,<3.0.0
+pyannote.audio>=3.3.0,<4.0.0

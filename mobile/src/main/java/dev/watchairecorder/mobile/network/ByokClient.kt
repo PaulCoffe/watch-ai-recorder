@@ -24,11 +24,22 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
+import java.util.Locale
 
 class ByokClient(private val client: OkHttpClient) {
 
     @Serializable
-    private data class TranscriptionResp(val text: String = "")
+    private data class VerboseSegment(
+        val start: Double = 0.0,
+        val end: Double = 0.0,
+        val text: String = "",
+    )
+
+    @Serializable
+    private data class TranscriptionResp(
+        val text: String = "",
+        val segments: List<VerboseSegment> = emptyList(),
+    )
 
     suspend fun processSession(
         settings: ConnectionSettings,
@@ -45,7 +56,7 @@ class ByokClient(private val client: OkHttpClient) {
         val apiKey = settings.byokApiKey.trim()
         require(apiKey.isNotBlank()) { "BYOK API key is empty" }
 
-        val (transcript, summaryResult) = if (
+        val (rawTranscript, summaryResult) = if (
             settings.byokProvider == ByokProvider.GEMINI &&
             settings.normalizedByokBaseUrl().contains("generativelanguage.googleapis.com")
         ) {
@@ -58,7 +69,7 @@ class ByokClient(private val client: OkHttpClient) {
             )
         } else {
             val baseUrl = settings.normalizedByokBaseUrl()
-            val text = transcribeOpenAiCompatible(
+            val stt = transcribeOpenAiCompatible(
                 baseUrl = baseUrl,
                 apiKey = apiKey,
                 model = settings.byokSttModel.ifBlank { settings.byokProvider.defaultSttModel },
@@ -69,14 +80,26 @@ class ByokClient(private val client: OkHttpClient) {
                 apiKey = apiKey,
                 model = settings.byokLlmModel.ifBlank { settings.byokProvider.defaultLlmModel },
                 prompt = settings.customSummaryPrompt,
-                transcript = text,
+                stt = stt,
             )
-            text to summary
+            stt.text.trim() to summary
+        }
+
+        val utterances = summaryResult.utterances
+        val speakers = if (summaryResult.speakers.isNotEmpty()) {
+            summaryResult.speakers
+        } else {
+            DiarizationHelper.deriveSpeakersFromUtterances(utterances)
+        }
+        val finalTranscript = when {
+            utterances.isNotEmpty() -> DiarizationHelper.formatTranscript(utterances, speakers)
+            !summaryResult.transcript.isNullOrBlank() -> summaryResult.transcript
+            else -> rawTranscript
         }
 
         val now = System.currentTimeMillis()
         val isNoise = summaryResult.category.equals("noise", ignoreCase = true) ||
-            transcript.isBlank()
+            (finalTranscript.isBlank() && utterances.isEmpty())
 
         dao.upsertSession(
             session.copy(
@@ -88,7 +111,10 @@ class ByokClient(private val client: OkHttpClient) {
                 summary = summaryResult.summary,
                 keyDecisionsJson = ApiJson.encodeToString(summaryResult.keyDecisions),
                 tagsJson = ApiJson.encodeToString(summaryResult.tags),
-                transcript = transcript,
+                utterancesJson = ApiJson.encodeToString(utterances),
+                speakersJson = ApiJson.encodeToString(speakers),
+                speakersCount = speakers.size,
+                transcript = finalTranscript,
                 errorMessage = null,
                 updatedAtMs = now,
             ),
@@ -119,7 +145,7 @@ class ByokClient(private val client: OkHttpClient) {
         apiKey: String,
         model: String,
         audioFile: File,
-    ): String {
+    ): TranscriptionResp {
         val body = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
             .addFormDataPart(
@@ -128,7 +154,7 @@ class ByokClient(private val client: OkHttpClient) {
                 audioFile.asRequestBody("audio/mp4".toMediaType()),
             )
             .addFormDataPart("model", model)
-            .addFormDataPart("response_format", "json")
+            .addFormDataPart("response_format", "verbose_json")
             .build()
 
         val request = Request.Builder()
@@ -142,7 +168,7 @@ class ByokClient(private val client: OkHttpClient) {
             if (!response.isSuccessful) {
                 throw HttpStatusException(response.code, raw.take(300))
             }
-            return ApiJson.decodeFromString(TranscriptionResp.serializer(), raw).text.trim()
+            return ApiJson.decodeFromString(TranscriptionResp.serializer(), raw)
         }
     }
 
@@ -151,15 +177,28 @@ class ByokClient(private val client: OkHttpClient) {
         apiKey: String,
         model: String,
         prompt: String,
-        transcript: String,
+        stt: TranscriptionResp,
     ): ByokSummaryJson {
-        if (transcript.isBlank()) {
+        if (stt.text.isBlank() && stt.segments.isEmpty()) {
             return ByokSummaryJson(
                 title = "Silent / Ambient Clip",
                 category = "noise",
                 summary = "No intelligible speech detected.",
             )
         }
+
+        val timedInput = if (stt.segments.isNotEmpty()) {
+            stt.segments.joinToString("\n") { seg ->
+                "[${"%.2f".format(Locale.US, seg.start)} - ${"%.2f".format(Locale.US, seg.end)}] ${seg.text.trim()}"
+            }
+        } else {
+            stt.text.trim()
+        }
+
+        val diarizationInstruction = "$prompt\n" +
+            "Also include \"utterances\": array of {\"speaker_id\": \"SPEAKER_00\", " +
+            "\"speaker_name\": \"Speaker 1\", \"start_sec\": number, \"end_sec\": number, " +
+            "\"text\": string, \"is_overlap\": boolean} attributing speakers and any interruptions."
 
         val requestBody = buildJsonObject {
             put("model", model)
@@ -171,13 +210,13 @@ class ByokClient(private val client: OkHttpClient) {
                     add(
                         buildJsonObject {
                             put("role", "system")
-                            put("content", prompt)
+                            put("content", diarizationInstruction)
                         },
                     )
                     add(
                         buildJsonObject {
                             put("role", "user")
-                            put("content", "Transcript:\n$transcript")
+                            put("content", "Transcript segments:\n$timedInput")
                         },
                     )
                 },
@@ -220,7 +259,11 @@ class ByokClient(private val client: OkHttpClient) {
         val audioBytes = audioFile.readBytes()
         val encodedAudio = Base64.encodeToString(audioBytes, Base64.NO_WRAP)
         val combinedInstruction =
-            "$prompt\nAlso include a top-level string field \"transcript\" with the verbatim transcription."
+            "$prompt\nPerform multi-speaker diarization with timestamps and overlapping speech. " +
+                "Include \"transcript\" (string), \"utterances\" (array of {\"speaker_id\": \"SPEAKER_00\", " +
+                "\"speaker_name\": \"Speaker 1\", \"start_sec\": number, \"end_sec\": number, " +
+                "\"text\": string, \"is_overlap\": boolean}), and \"speakers\" (array of " +
+                "{\"speaker_id\": string, \"display_name\": string, \"talk_time_sec\": number})."
 
         val payload = buildJsonObject {
             put(
@@ -293,26 +336,28 @@ class ByokClient(private val client: OkHttpClient) {
         }
     }
 
-    private fun decodeSummaryJson(rawContent: String): ByokSummaryJson {
-        val cleaned = stripCodeFences(rawContent)
-        return runCatching {
-            ApiJson.decodeFromString(ByokSummaryJson.serializer(), cleaned)
-        }.getOrElse {
-            ByokSummaryJson(
-                title = "Voice Note",
-                category = "note",
-                summary = cleaned.take(500),
-            )
+    companion object {
+        fun decodeSummaryJson(rawContent: String): ByokSummaryJson {
+            val cleaned = stripCodeFences(rawContent)
+            return runCatching {
+                ApiJson.decodeFromString(ByokSummaryJson.serializer(), cleaned)
+            }.getOrElse {
+                ByokSummaryJson(
+                    title = "Voice Note",
+                    category = "note",
+                    summary = cleaned.take(500),
+                )
+            }
         }
-    }
 
-    private fun stripCodeFences(raw: String): String {
-        val trimmed = raw.trim()
-        if (!trimmed.startsWith("```")) return trimmed
-        return trimmed
-            .removePrefix("```json")
-            .removePrefix("```")
-            .removeSuffix("```")
-            .trim()
+        private fun stripCodeFences(raw: String): String {
+            val trimmed = raw.trim()
+            if (!trimmed.startsWith("```")) return trimmed
+            return trimmed
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+        }
     }
 }

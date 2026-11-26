@@ -39,6 +39,7 @@ data class HealthResponse(
     @SerialName("status") val status: String,
     @SerialName("version") val version: String = "",
     @SerialName("whisper_backend") val whisperBackend: String = "",
+    @SerialName("diarization_backend") val diarizationBackend: String = "",
     @SerialName("llm_backend") val llmBackend: String = "",
     @SerialName("obsidian_enabled") val obsidianEnabled: Boolean = false,
     @SerialName("auth_required") val authRequired: Boolean = false,
@@ -80,6 +81,29 @@ data class RemoteAudioInfo(
 )
 
 @Serializable
+data class TranscriptUtteranceDto(
+    @SerialName("speaker_id") val speakerId: String,
+    @SerialName("speaker_name") val speakerName: String? = null,
+    @SerialName("start_sec") val startSec: Double = 0.0,
+    @SerialName("end_sec") val endSec: Double = 0.0,
+    @SerialName("text") val text: String,
+    @SerialName("is_overlap") val isOverlap: Boolean = false,
+)
+
+@Serializable
+data class SpeakerInfoDto(
+    @SerialName("speaker_id") val speakerId: String,
+    @SerialName("display_name") val displayName: String,
+    @SerialName("talk_time_sec") val talkTimeSec: Double = 0.0,
+)
+
+@Serializable
+data class SpeakerRenameRequest(
+    @SerialName("speaker_id") val speakerId: String,
+    @SerialName("display_name") val displayName: String,
+)
+
+@Serializable
 data class RemoteSessionSummary(
     @SerialName("session_id") val sessionId: String,
     @SerialName("status") val status: String,
@@ -92,6 +116,7 @@ data class RemoteSessionSummary(
     @SerialName("summary") val summary: String? = null,
     @SerialName("tags") val tags: List<String> = emptyList(),
     @SerialName("selected_track") val selectedTrack: String = "watch",
+    @SerialName("speakers_count") val speakersCount: Int = 0,
     @SerialName("action_items_count") val actionItemsCount: Int = 0,
     @SerialName("obsidian_exported") val obsidianExported: Boolean = false,
 )
@@ -119,6 +144,8 @@ data class RemoteSessionDetail(
     @SerialName("action_items") val actionItems: List<RemoteActionItem> = emptyList(),
     @SerialName("tags") val tags: List<String> = emptyList(),
     @SerialName("transcript") val transcript: String? = null,
+    @SerialName("utterances") val utterances: List<TranscriptUtteranceDto> = emptyList(),
+    @SerialName("speakers") val speakers: List<SpeakerInfoDto> = emptyList(),
     @SerialName("language") val language: String? = null,
     @SerialName("telemetry") val telemetry: RemoteTelemetry? = null,
     @SerialName("audio") val audio: RemoteAudioInfo? = null,
@@ -144,6 +171,9 @@ data class ByokSummaryJson(
     @SerialName("key_decisions") val keyDecisions: List<String> = emptyList(),
     @SerialName("action_items") val actionItems: List<RemoteActionItem> = emptyList(),
     @SerialName("tags") val tags: List<String> = emptyList(),
+    @SerialName("transcript") val transcript: String? = null,
+    @SerialName("utterances") val utterances: List<TranscriptUtteranceDto> = emptyList(),
+    @SerialName("speakers") val speakers: List<SpeakerInfoDto> = emptyList(),
 )
 
 class HttpStatusException(

@@ -11,7 +11,12 @@ from app.audio.mixer import AudioMixer
 from app.config import Settings
 from app.db.models import SessionRecord, utc_now
 from app.db.schemas import record_to_detail
-from app.pipeline.llm import LLMAnalyzer
+from app.pipeline.diarizer import (
+    BaseDiarizer,
+    align_words_with_turns,
+    build_diarizer,
+)
+from app.pipeline.llm import LLMAnalyzer, is_trivial_noise
 from app.pipeline.obsidian import ObsidianExporter
 from app.pipeline.transcriber import BaseTranscriber, build_transcriber
 
@@ -19,7 +24,7 @@ logger = logging.getLogger(__name__)
 
 
 class SessionProcessor:
-    """Runs audio mixing, transcription, LLM summarization, and optional Obsidian export."""
+    """Runs mixing, STT, multi-speaker diarization, LLM analysis, and Obsidian export."""
 
     def __init__(
         self,
@@ -27,6 +32,7 @@ class SessionProcessor:
         session_factory: async_sessionmaker[AsyncSession],
         mixer: AudioMixer | None = None,
         transcriber: BaseTranscriber | None = None,
+        diarizer: BaseDiarizer | None = None,
         analyzer: LLMAnalyzer | None = None,
         exporter: ObsidianExporter | None = None,
     ) -> None:
@@ -37,6 +43,7 @@ class SessionProcessor:
             sync_max_lag_sec=settings.sync_max_lag_sec,
         )
         self.transcriber = transcriber or build_transcriber(settings)
+        self.diarizer = diarizer or build_diarizer(settings)
         self.analyzer = analyzer or LLMAnalyzer(settings)
         if exporter is not None:
             self.exporter: ObsidianExporter | None = exporter
@@ -70,6 +77,7 @@ class SessionProcessor:
             phone_path = Path(record.phone_audio_path) if record.phone_audio_path else None
             in_pocket = record.in_pocket
             prompt = override_prompt if override_prompt is not None else record.custom_prompt
+            existing_speaker_names = _load_existing_speaker_names(record.speakers_json)
 
         try:
             mix_result = await self.mixer.process_session(
@@ -79,8 +87,23 @@ class SessionProcessor:
                 in_pocket=in_pocket,
             )
             transcript_res = await self.transcriber.transcribe(mix_result.mix_audio_path)
+
+            if is_trivial_noise(transcript_res.text):
+                utterances = []
+                speakers = []
+                formatted_transcript = transcript_res.text
+            else:
+                diarization = await self.diarizer.diarize(mix_result.mix_audio_path)
+                utterances, speakers, formatted_transcript = align_words_with_turns(
+                    words=transcript_res.words,
+                    turns=diarization.turns,
+                    fallback_text=transcript_res.text,
+                    overlap_min_sec=self.settings.diarization_overlap_min_sec,
+                    speaker_names=existing_speaker_names,
+                )
+
             analysis = await self.analyzer.analyze(
-                transcript_res.text,
+                formatted_transcript or transcript_res.text,
                 custom_prompt=prompt,
             )
 
@@ -99,8 +122,12 @@ class SessionProcessor:
                 record.phone_snr_db = mix_result.phone_snr_db
                 record.phone_discarded_reason = mix_result.phone_discarded_reason
 
-                record.transcript = transcript_res.text
+                record.transcript = formatted_transcript or transcript_res.text
+                record.utterances_json = json.dumps([u.model_dump() for u in utterances])
+                record.speakers_json = json.dumps([sp.model_dump() for sp in speakers])
+                record.speakers_count = len(speakers)
                 record.language = transcript_res.language
+
                 record.title = analysis.title
                 record.category = analysis.category
                 record.summary = analysis.summary
@@ -130,3 +157,19 @@ class SessionProcessor:
                     record.error_message = str(exc)
                     record.updated_at = utc_now()
                     await db.commit()
+
+
+def _load_existing_speaker_names(speakers_json: str | None) -> dict[str, str]:
+    if not speakers_json:
+        return {}
+    try:
+        parsed = json.loads(speakers_json)
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(parsed, list):
+        return {}
+    names: dict[str, str] = {}
+    for entry in parsed:
+        if isinstance(entry, dict) and entry.get("speaker_id") and entry.get("display_name"):
+            names[str(entry["speaker_id"])] = str(entry["display_name"])
+    return names

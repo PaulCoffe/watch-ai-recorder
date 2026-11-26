@@ -3,6 +3,7 @@ package dev.watchairecorder.mobile.ui.screens
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,12 +16,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -33,14 +37,17 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -55,6 +62,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -63,6 +71,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.watchairecorder.mobile.data.local.SessionEntity
 import dev.watchairecorder.mobile.data.settings.ConnectionMode
 import dev.watchairecorder.mobile.data.settings.ConnectionSettings
+import dev.watchairecorder.mobile.network.DiarizationHelper
+import dev.watchairecorder.mobile.network.SpeakerInfoDto
+import dev.watchairecorder.mobile.network.TranscriptUtteranceDto
 import dev.watchairecorder.mobile.ui.MainViewModel
 import kotlinx.coroutines.delay
 import java.io.File
@@ -72,6 +83,20 @@ private enum class AudioTrackOption(val key: String, val label: String) {
     WATCH("watch", "Watch"),
     PHONE("phone", "Phone"),
 }
+
+private data class SeekRequest(
+    val positionMs: Int,
+    val nonce: Long = System.nanoTime(),
+)
+
+private val SpeakerPalette = listOf(
+    Color(0xFF1565C0),
+    Color(0xFF00796B),
+    Color(0xFF6A1B9A),
+    Color(0xFFC62828),
+    Color(0xFFEF6C00),
+    Color(0xFF2E7D32),
+)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -83,6 +108,11 @@ fun SessionDetailScreen(
     val sessionWithTasks by viewModel.observeSession(sessionId).collectAsStateWithLifecycle(initialValue = null)
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     var showDeleteDialog by remember { mutableStateOf(false) }
+    var seekRequest by remember { mutableStateOf<SeekRequest?>(null) }
+    var currentPlaybackMs by remember { mutableIntStateOf(0) }
+    var selectedSpeakerFilter by remember { mutableStateOf<String?>(null) }
+    var speakerToRename by remember { mutableStateOf<SpeakerInfoDto?>(null) }
+    var renameText by remember { mutableStateOf("") }
 
     LaunchedEffect(sessionId, sessionWithTasks?.session?.status) {
         val status = sessionWithTasks?.session?.status
@@ -134,6 +164,22 @@ fun SessionDetailScreen(
         val session = data.session
         val decisions = MainViewModel.decodeStringList(session.keyDecisionsJson)
         val tags = MainViewModel.decodeStringList(session.tagsJson)
+        val utterances = remember(session.utterancesJson) {
+            MainViewModel.decodeUtterances(session.utterancesJson)
+        }
+        val speakers = remember(session.speakersJson, utterances) {
+            val decoded = MainViewModel.decodeSpeakers(session.speakersJson)
+            decoded.ifEmpty { DiarizationHelper.deriveSpeakersFromUtterances(utterances) }
+        }
+        val speakerColorIndex = remember(speakers, utterances) {
+            val ids = speakers.map { it.speakerId }.ifEmpty {
+                utterances.map { it.speakerId }.distinct()
+            }
+            ids.withIndex().associate { (idx, id) -> id to SpeakerPalette[idx % SpeakerPalette.size] }
+        }
+        val speakerNameMap = remember(speakers) {
+            speakers.associate { it.speakerId to it.displayName }
+        }
 
         Column(
             modifier = Modifier
@@ -185,7 +231,12 @@ fun SessionDetailScreen(
                 }
             }
 
-            AudioPlayerCard(session = session, settings = settings)
+            AudioPlayerCard(
+                session = session,
+                settings = settings,
+                seekRequest = seekRequest,
+                onPositionChanged = { currentPlaybackMs = it },
+            )
 
             if (!session.summary.isNullOrBlank()) {
                 Card(modifier = Modifier.fillMaxWidth()) {
@@ -264,24 +315,131 @@ fun SessionDetailScreen(
                 }
             }
 
+            // Speaker-Attributed Dialogue Card
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "Full Transcript",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = session.transcript?.takeIf { it.isNotBlank() }
-                            ?: if (session.status == "queued" || session.status == "processing") {
-                                "Transcription in progress..."
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = if (utterances.isNotEmpty()) {
+                                "Speaker Transcript"
                             } else {
-                                "No transcript available yet."
+                                "Full Transcript"
                             },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (speakers.isNotEmpty()) {
+                            Text(
+                                text = "${speakers.size} ${if (speakers.size == 1) "speaker" else "speakers"}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+
+                    if (speakers.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            FilterChip(
+                                selected = selectedSpeakerFilter == null,
+                                onClick = { selectedSpeakerFilter = null },
+                                label = { Text("All") },
+                            )
+                            speakers.forEach { speaker ->
+                                val color = speakerColorIndex[speaker.speakerId]
+                                    ?: MaterialTheme.colorScheme.primary
+                                FilterChip(
+                                    selected = selectedSpeakerFilter == speaker.speakerId,
+                                    onClick = {
+                                        selectedSpeakerFilter =
+                                            if (selectedSpeakerFilter == speaker.speakerId) null else speaker.speakerId
+                                    },
+                                    label = {
+                                        Text(
+                                            text = "${speaker.displayName} (${formatDuration(speaker.talkTimeSec)})",
+                                            color = color,
+                                        )
+                                    },
+                                    trailingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.Edit,
+                                            contentDescription = "Rename ${speaker.displayName}",
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clickable {
+                                                    speakerToRename = speaker
+                                                    renameText = speaker.displayName
+                                                },
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    if (utterances.isNotEmpty()) {
+                        val visibleUtterances = if (selectedSpeakerFilter == null) {
+                            utterances
+                        } else {
+                            utterances.filter { it.speakerId == selectedSpeakerFilter }
+                        }
+                        val playbackSec = currentPlaybackMs / 1000.0
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            visibleUtterances.forEach { utterance ->
+                                val speakerColor = speakerColorIndex[utterance.speakerId]
+                                    ?: MaterialTheme.colorScheme.primary
+                                val displayName = speakerNameMap[utterance.speakerId]
+                                    ?: utterance.speakerName?.takeIf { it.isNotBlank() }
+                                    ?: utterance.speakerId
+                                val isCurrent = playbackSec > 0.0 &&
+                                    playbackSec >= utterance.startSec &&
+                                    playbackSec <= utterance.endSec
+
+                                UtteranceRow(
+                                    utterance = utterance,
+                                    displayName = displayName,
+                                    speakerColor = speakerColor,
+                                    isActivePlayback = isCurrent,
+                                    onTimestampClick = {
+                                        seekRequest = SeekRequest(
+                                            positionMs = (utterance.startSec * 1000.0).toInt().coerceAtLeast(0),
+                                        )
+                                    },
+                                    onSpeakerClick = {
+                                        speakerToRename = speakers.firstOrNull {
+                                            it.speakerId == utterance.speakerId
+                                        } ?: SpeakerInfoDto(
+                                            speakerId = utterance.speakerId,
+                                            displayName = displayName,
+                                        )
+                                        renameText = displayName
+                                    },
+                                )
+                            }
+                        }
+                    } else {
+                        SelectionContainer {
+                            Text(
+                                text = session.transcript?.takeIf { it.isNotBlank() }
+                                    ?: if (session.status == "queued" || session.status == "processing") {
+                                        "Transcription & diarization in progress..."
+                                    } else {
+                                        "No transcript available yet."
+                                    },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -320,6 +478,48 @@ fun SessionDetailScreen(
         }
     }
 
+    speakerToRename?.let { target ->
+        AlertDialog(
+            onDismissRequest = { speakerToRename = null },
+            title = { Text("Rename Speaker") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Set a display name for ${target.speakerId} across this recording.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedTextField(
+                        value = renameText,
+                        onValueChange = { renameText = it },
+                        label = { Text("Speaker Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = renameText.isNotBlank(),
+                    onClick = {
+                        viewModel.renameSpeaker(
+                            sessionId = sessionId,
+                            speakerId = target.speakerId,
+                            displayName = renameText,
+                        )
+                        speakerToRename = null
+                    },
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { speakerToRename = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
     if (showDeleteDialog) {
         AlertDialog(
             onDismissRequest = { showDeleteDialog = false },
@@ -344,11 +544,97 @@ fun SessionDetailScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun UtteranceRow(
+    utterance: TranscriptUtteranceDto,
+    displayName: String,
+    speakerColor: Color,
+    isActivePlayback: Boolean,
+    onTimestampClick: () -> Unit,
+    onSpeakerClick: () -> Unit,
+) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = if (isActivePlayback) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+        },
+        border = if (isActivePlayback) {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+        } else {
+            null
+        },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(10.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Surface(
+                    color = speakerColor.copy(alpha = 0.14f),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.clickable(onClick = onSpeakerClick),
+                ) {
+                    Text(
+                        text = displayName,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = speakerColor,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.clickable(onClick = onTimestampClick),
+                ) {
+                    Text(
+                        text = DiarizationHelper.formatTimestampMmSs(utterance.startSec),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                    )
+                }
+
+                if (utterance.isOverlap) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        shape = MaterialTheme.shapes.small,
+                    ) {
+                        Text(
+                            text = "Overlap",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            SelectionContainer {
+                Text(
+                    text = utterance.text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AudioPlayerCard(
     session: SessionEntity,
     settings: ConnectionSettings,
+    seekRequest: SeekRequest?,
+    onPositionChanged: (Int) -> Unit,
 ) {
     val context = LocalContext.current
 
@@ -408,6 +694,7 @@ private fun AudioPlayerCard(
         durationMs = 0
         positionMs = 0
         sliderFraction = 0f
+        onPositionChanged(0)
 
         if (activeSource != null) {
             isPreparing = true
@@ -430,6 +717,7 @@ private fun AudioPlayerCard(
                     isPlaying = false
                     positionMs = 0
                     sliderFraction = 0f
+                    onPositionChanged(0)
                 }
                 mediaPlayer.setOnErrorListener { _, what, extra ->
                     isPreparing = false
@@ -452,6 +740,23 @@ private fun AudioPlayerCard(
         }
     }
 
+    LaunchedEffect(seekRequest, durationMs) {
+        val req = seekRequest ?: return@LaunchedEffect
+        if (activeSource != null && !isPreparing && durationMs > 0) {
+            val clamped = req.positionMs.coerceIn(0, durationMs)
+            runCatching {
+                mediaPlayer.seekTo(clamped)
+                positionMs = clamped
+                sliderFraction = (clamped.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                onPositionChanged(clamped)
+                if (!mediaPlayer.isPlaying) {
+                    mediaPlayer.start()
+                    isPlaying = true
+                }
+            }
+        }
+    }
+
     LaunchedEffect(isPlaying, activeSource) {
         while (isPlaying) {
             runCatching {
@@ -461,6 +766,7 @@ private fun AudioPlayerCard(
                     positionMs = pos
                     durationMs = dur
                     sliderFraction = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                    onPositionChanged(pos)
                 }
             }
             delay(250L)
@@ -543,6 +849,7 @@ private fun AudioPlayerCard(
                                 if (durationMs > 0) {
                                     val targetMs = (frac * durationMs).toInt()
                                     positionMs = targetMs
+                                    onPositionChanged(targetMs)
                                     runCatching { mediaPlayer.seekTo(targetMs) }
                                 }
                             },

@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import BigInteger, Boolean, DateTime, Float, String, Text
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, Integer, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -34,6 +34,9 @@ class SessionRecord(Base):
     action_items_json: Mapped[str] = mapped_column(Text, default="[]")
     tags_json: Mapped[str] = mapped_column(Text, default="[]")
     transcript: Mapped[str | None] = mapped_column(Text, nullable=True)
+    utterances_json: Mapped[str] = mapped_column(Text, default="[]")
+    speakers_json: Mapped[str] = mapped_column(Text, default="[]")
+    speakers_count: Mapped[int] = mapped_column(Integer, default=0)
     language: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
     in_pocket: Mapped[bool] = mapped_column(Boolean, default=False)

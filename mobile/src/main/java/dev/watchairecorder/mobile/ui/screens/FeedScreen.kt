@@ -359,6 +359,10 @@ private fun SessionCard(
                 if (session.inPocket) {
                     BadgeChip(text = "In Pocket")
                 }
+                if (session.speakersCount > 0) {
+                    val label = if (session.speakersCount == 1) "1 Speaker" else "${session.speakersCount} Speakers"
+                    BadgeChip(text = label)
+                }
                 if (item.tasks.isNotEmpty()) {
                     val doneCount = item.tasks.count { it.done }
                     BadgeChip(text = "Tasks $doneCount/${item.tasks.size}")

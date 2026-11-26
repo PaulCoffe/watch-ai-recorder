@@ -12,6 +12,9 @@ import dev.watchairecorder.mobile.data.local.TaskEntity
 import dev.watchairecorder.mobile.data.settings.ConnectionMode
 import dev.watchairecorder.mobile.data.settings.ConnectionSettings
 import dev.watchairecorder.mobile.network.ApiJson
+import dev.watchairecorder.mobile.network.DiarizationHelper
+import dev.watchairecorder.mobile.network.SpeakerInfoDto
+import dev.watchairecorder.mobile.network.TranscriptUtteranceDto
 import dev.watchairecorder.mobile.recording.ActiveRecordingState
 import dev.watchairecorder.mobile.recording.PhoneRecorderService
 import dev.watchairecorder.mobile.recording.RecordingStateHolder
@@ -225,6 +228,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun renameSpeaker(sessionId: String, speakerId: String, displayName: String) {
+        val trimmed = displayName.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = dao.getSession(sessionId) ?: return@launch
+            val currentUtterances = decodeUtterances(existing.utterancesJson)
+            val currentSpeakers = decodeSpeakers(existing.speakersJson)
+            val renamed = DiarizationHelper.applySpeakerRename(
+                utterances = currentUtterances,
+                speakers = currentSpeakers,
+                speakerId = speakerId,
+                newDisplayName = trimmed,
+            )
+            dao.upsertSession(
+                existing.copy(
+                    utterancesJson = ApiJson.encodeToString(
+                        kotlinx.serialization.builtins.ListSerializer(TranscriptUtteranceDto.serializer()),
+                        renamed.utterances,
+                    ),
+                    speakersJson = ApiJson.encodeToString(
+                        kotlinx.serialization.builtins.ListSerializer(SpeakerInfoDto.serializer()),
+                        renamed.speakers,
+                    ),
+                    speakersCount = renamed.speakers.size,
+                    transcript = renamed.formattedTranscript.ifBlank { existing.transcript },
+                    updatedAtMs = System.currentTimeMillis(),
+                ),
+            )
+
+            val cfg = app.settingsRepository.settings.first()
+            if (cfg.connectionMode == ConnectionMode.SELF_HOSTED && cfg.isConfigured()) {
+                runCatching {
+                    val updatedRemote = app.selfHostedClient.renameSpeaker(
+                        serverUrl = cfg.normalizedServerUrl(),
+                        bearerToken = cfg.bearerToken,
+                        sessionId = sessionId,
+                        speakerId = speakerId,
+                        displayName = trimmed,
+                    )
+                    app.selfHostedClient.persistDetail(updatedRemote, dao)
+                }.onFailure { err ->
+                    _statusBanner.value = "Saved locally; server rename failed: ${err.message}"
+                }
+            }
+        }
+    }
+
     fun deleteSession(sessionId: String, onDeleted: () -> Unit = {}) {
         viewModelScope.launch(Dispatchers.IO) {
             val existing = dao.getSession(sessionId)
@@ -309,6 +359,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     companion object {
         fun decodeStringList(jsonArrayStr: String): List<String> =
             runCatching { ApiJson.decodeFromString<List<String>>(jsonArrayStr) }
+                .getOrDefault(emptyList())
+
+        fun decodeUtterances(jsonArrayStr: String): List<TranscriptUtteranceDto> =
+            runCatching { ApiJson.decodeFromString<List<TranscriptUtteranceDto>>(jsonArrayStr) }
+                .getOrDefault(emptyList())
+
+        fun decodeSpeakers(jsonArrayStr: String): List<SpeakerInfoDto> =
+            runCatching { ApiJson.decodeFromString<List<SpeakerInfoDto>>(jsonArrayStr) }
                 .getOrDefault(emptyList())
     }
 }

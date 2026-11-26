@@ -173,6 +173,7 @@ Public liveness and capability probe (no auth required).
   "status": "ok",
   "version": "0.1.0",
   "whisper_backend": "faster-whisper",
+  "diarization_backend": "auto",
   "llm_backend": "openai-compatible",
   "obsidian_enabled": false,
   "auth_required": true
@@ -260,6 +261,7 @@ Returns paginated recording sessions sorted by `started_at_ms DESC`.
       "summary": "Agreed on dual-track recording contracts and CI APK pipeline.",
       "tags": ["architecture", "wear-os"],
       "selected_track": "mix",
+      "speakers_count": 2,
       "action_items_count": 2,
       "obsidian_exported": false,
       "created_at": "2026-11-26T20:01:36Z",
@@ -295,7 +297,37 @@ Returns the full recording session details for `{id}` (`session_id`). Returns `4
     { "text": "Verify DataLayer transfer on real watch", "done": false }
   ],
   "tags": ["architecture", "wear-os"],
-  "transcript": "Full transcribed text...",
+  "transcript": "[00:00] Alice: Let's finalize the shared applicationId today.\n[00:04] Speaker 2 (overlap): Agreed, both modules must use dev.watchairecorder.",
+  "utterances": [
+    {
+      "speaker_id": "SPEAKER_00",
+      "speaker_name": "Alice",
+      "start_sec": 0.0,
+      "end_sec": 4.6,
+      "text": "Let's finalize the shared applicationId today.",
+      "is_overlap": false
+    },
+    {
+      "speaker_id": "SPEAKER_01",
+      "speaker_name": "Speaker 2",
+      "start_sec": 4.2,
+      "end_sec": 8.1,
+      "text": "Agreed, both modules must use dev.watchairecorder.",
+      "is_overlap": true
+    }
+  ],
+  "speakers": [
+    {
+      "speaker_id": "SPEAKER_00",
+      "display_name": "Alice",
+      "talk_time_sec": 4.6
+    },
+    {
+      "speaker_id": "SPEAKER_01",
+      "display_name": "Speaker 2",
+      "talk_time_sec": 3.9
+    }
+  ],
   "language": "en",
   "telemetry": {
     "in_pocket": false,
@@ -325,6 +357,21 @@ Allowed values:
 - `category`: `"note"` | `"idea"` | `"meeting"` | `"noise"` | `"other"`
 - `selected_track`: `"mix"` | `"watch"` | `"phone"`
 
+#### `TranscriptUtterance` Schema
+- `speaker_id` (string, required): canonical speaker cluster ID (`"SPEAKER_00"`, `"SPEAKER_01"`, ...).
+- `speaker_name` (string or `null`): editable human-readable label (e.g. `"Speaker 1"`, `"Alice"`). Defaults to `"Speaker {index + 1}"` on creation.
+- `start_sec` (float, required, `>= 0.0`): utterance start offset in seconds relative to `mix.m4a`.
+- `end_sec` (float, required, `>= start_sec`): utterance end offset in seconds relative to `mix.m4a`.
+- `text` (string, required): spoken words attributed to this speaker in `[start_sec, end_sec]`.
+- `is_overlap` (boolean, default `false`): `true` when multiple speakers are simultaneously active (interruptions or cross-talk).
+
+#### `SpeakerInfo` Schema
+- `speaker_id` (string, required): canonical speaker ID (`"SPEAKER_00"`, ...).
+- `display_name` (string, required): current display label shown in Mobile UI, Web Admin UI, and Obsidian exports.
+- `talk_time_sec` (float, required, `>= 0.0`): total accumulated speaking time in seconds for this speaker in the session.
+
+`transcript` (plain string) is retained alongside `utterances` for backwards compatibility, LLM summarization context, and SQLite full-text (`q=`) search. When utterances exist, `transcript` is formatted chronologically as `[MM:SS] <display_name>: <text>` (with `(overlap)` marker when `is_overlap == true`).
+
 ### 4.6 `GET /api/v1/sessions/{id}/audio/{track}`
 Streams stored audio for `track` in `{"mix", "watch", "phone"}`. Returns `404 Not Found` if the session or requested track does not exist. Supports byte-range streaming (`FileResponse`) for smooth seeking in mobile and browser audio players.
 
@@ -348,6 +395,25 @@ Re-runs the audio processing, transcription, and LLM summarization pipeline for 
 ### 4.8 `PATCH /api/v1/sessions/{id}/tasks/{task_index}` (Optional Sync Helper)
 Updates the `done` flag of an action item by zero-based index (`{ "done": true }`). Returns `200 OK` with the updated `action_items` array (or `404` if out of bounds).
 
+### 4.9 `PATCH /api/v1/sessions/{session_id}/speakers`
+Renames a diarized speaker across all utterances in a session and refreshes plain-text `transcript` and Obsidian export (when enabled).
+
+- **Request JSON Body:**
+  ```json
+  {
+    "speaker_id": "SPEAKER_00",
+    "display_name": "Alice"
+  }
+  ```
+  - `speaker_id`: required non-empty string (`1..64` chars). Returns `404 Not Found` if the session or `speaker_id` is not found in the session.
+  - `display_name`: required non-empty trimmed string (`1..80` chars). Returns `422 Unprocessable Entity` if blank.
+- **Side Effects:**
+  1. Updates `display_name` on the matching `SpeakerInfo` entry in `speakers`.
+  2. Updates `speaker_name` on every `TranscriptUtterance` in `utterances` with matching `speaker_id`.
+  3. Regenerates plain-text `transcript` using updated display names so full-text search matches renamed speakers.
+  4. If `OBSIDIAN_EXPORT_ENABLED=true` (and session status is not `filtered_noise`), re-exports the session Markdown note cleanly with updated speaker names.
+- **Response `200 OK`:** Returns the updated full `SessionDetailResponse` (Section 4.5).
+
 ---
 
 ## 5. Mobile Connection Modes (`:mobile`)
@@ -357,8 +423,16 @@ User settings are persisted in Jetpack DataStore Preferences (`ConnectionSetting
 | Mode Enum | Required User Settings | Processing Behavior |
 | :--- | :--- | :--- |
 | `SELF_HOSTED` | `serverUrl` (e.g. `https://recorder.example.com`), optional `apiToken` | `WorkManager` uploads `watch_audio`, optional `phone_audio`, and `metadata_json` to `POST {serverUrl}/api/v1/recordings/upload`, polls/refreshes `GET /api/v1/sessions/{id}`, and removes local upload caches once confirmed (or caches audio per retention policy). |
-| `BYOK` | `byokProvider` (`OPENAI` \| `GROQ` \| `GEMINI` \| `OPENAI_COMPATIBLE`), `byokApiKey`, optional `byokBaseUrl`, `byokSttModel`, `byokLlmModel`, `customPrompt` | `WorkManager` selects best local track (phone if clean and `!in_pocket`, otherwise watch), calls STT API directly, then calls LLM API with `customPrompt` expecting JSON (`title`, `category`, `summary`, `key_decisions`, `action_items`, `tags`), and persists the full result in local Room DB. |
+| `BYOK` | `byokProvider` (`OPENAI` \| `GROQ` \| `GEMINI` \| `OPENAI_COMPATIBLE`), `byokApiKey`, optional `byokBaseUrl`, `byokSttModel`, `byokLlmModel`, `customPrompt` | `WorkManager` selects best local track (phone if clean and `!in_pocket`, otherwise watch), runs STT + LLM analysis returning `ByokAnalysisResult` (`title`, `category`, `summary`, `key_decisions`, `action_items`, `tags`, `transcript`, `utterances`, `speakers`), and persists the full result in local Room DB. |
 | `WEBHOOK` | `webhookUrl`, optional `webhookHeaderName`, optional `webhookHeaderValue`, `webhookIncludeTranscript` | `WorkManager` sends `multipart/form-data` with `watch_audio`, optional `phone_audio`, and `metadata_json` (plus optional `transcript`) to `webhookUrl` via `POST`. Marks session synced on any `2xx` response. |
+
+### 5.1 `ByokAnalysisResult` & Mobile Diarization UI Contract
+- `ByokAnalysisResult` extends structured BYOK output with:
+  - `utterances: List<TranscriptUtterance>` (optional, default empty list; native Gemini transcribes audio directly with speaker IDs, approximate `start_sec`/`end_sec`, and `is_overlap`; OpenAI-compatible/Groq requests `response_format=verbose_json` segments and asks the LLM to attribute speakers and timestamps).
+  - `speakers: List<SpeakerInfo>` (optional, derived from `utterances` talk time if omitted by the model).
+  - `transcript: String` (formatted plain fallback text).
+- Local Room `SessionEntity` stores `utterancesJson` and `speakersJson` (alongside `transcript`), enabling offline display and local speaker renaming in both Self-Hosted and BYOK modes.
+- Mobile `SessionDetailScreen` and Backend Web Admin UI render full speaker-attributed utterances with color-coded speaker badges, clickable `MM:SS` timestamps that seek the audio player to `start_sec`, an overlap/interruption badge whenever `is_overlap == true`, and an inline speaker rename dialog calling `PATCH /api/v1/sessions/{session_id}/speakers` (in Self-Hosted mode) while immediately updating local state.
 
 ---
 
@@ -375,7 +449,26 @@ When both `watch_audio` and `phone_audio` exist:
 4. Otherwise, estimate Bluetooth start-offset lag using FFT cross-correlation (`scipy.signal.correlate`) over the first `30` seconds (clamped to +/-`5.0` seconds), align tracks by `sync_offset_ms`, apply `ffmpeg` EBU R128 loudness normalization (`loudnorm`), and mix (`amix`) into `mix.m4a`.
 5. When only one track is present (or phone is discarded), normalize the surviving track into `mix.m4a` and set `selected_track = "watch"` (or `"phone"`).
 
-### 6.2 Modular `AudioSourceAdapter` Interface (Stage 4 Extensibility)
+### 6.2 Multi-Speaker Diarization & Word-Timestamp Alignment
+Accurate multi-speaker diarization (supporting many speakers and overlapping speech / interruptions) runs after acoustic mixing (`mix.m4a`) and before LLM summarization:
+
+1. **Configurable Diarization Backends (`DIARIZATION_BACKEND`):**
+   - `pyannote`: Uses `pyannote/speaker-diarization-3.1` (`PYANNOTE_MODEL` + `HF_TOKEN`) via `pyannote.audio`. Natively supports variable numbers of speakers and overlapping speech regions (`annotation.itertracks(yield_label=True)`). Optional `DIARIZATION_MIN_SPEAKERS` / `DIARIZATION_MAX_SPEAKERS` bounds are forwarded to the pipeline when configured.
+   - `acoustic`: Zero-`torch`, zero-`HF_TOKEN` fallback implemented with pure `numpy` + `scipy` so diarization works out of the box in minimal Docker images and CI. Runs speech-band energy VAD segmentation, extracts spectral/log-mel/MFCC embeddings per voiced segment, clusters speakers with agglomerative hierarchical clustering (`scipy.cluster.hierarchy`), and flags simultaneous/rapid cross-talk overlap regions.
+   - `auto` (default): Selects `pyannote` automatically when `pyannote.audio` is installed and `HF_TOKEN` is non-empty; otherwise falls back seamlessly to `acoustic`.
+   - `mock`: Deterministic multi-speaker turn generator (including overlapping interruption turns) for fast automated tests.
+2. **Word-Level Alignment with Whisper (`word_timestamps=True`):**
+   - `faster-whisper` runs with `word_timestamps=True` to produce timed words `(word, start_sec, end_sec)` (and `openai-api` requests `response_format=verbose_json` with word/segment timestamps).
+   - Each timed word is matched against diarization `SpeakerTurn(speaker_id, start_sec, end_sec)` intervals and assigned to the speaker with **maximum temporal overlap** (falling back to nearest turn within `0.5s`, then previous speaker or `"SPEAKER_00"`).
+   - Whenever 2 or more distinct speakers are active simultaneously over a word/utterance span (overlap duration `>= DIARIZATION_OVERLAP_MIN_SEC`, default `0.15s`), the utterance is marked `is_overlap = true`.
+   - Consecutive words from the same speaker (without large pause gaps or overlap state boundaries) are merged into ordered `TranscriptUtterance` objects, and per-speaker `talk_time_sec` totals are aggregated into `speakers: list[SpeakerInfo]`.
+   - The formatted speaker-attributed transcript (`[MM:SS] Speaker 1: ...`) is stored in `transcript`, passed into `LLMAnalyzer` for speaker-aware summaries/tasks, and written into Obsidian Markdown exports.
+3. **Optional Heavy Packaging (Fast CI):**
+   - Keep `backend/requirements.txt` lightweight (no `torch` or `pyannote.audio`).
+   - Declare `torch`, `torchaudio`, and `pyannote.audio` in `backend/requirements-diarization.txt`.
+   - `backend/Dockerfile` exposes `ARG INSTALL_DIARIZATION=false` and installs `requirements-diarization.txt` only when built with `--build-arg INSTALL_DIARIZATION=true` (so default Docker builds and `backend-ci.yml` stay fast).
+
+### 6.3 Modular `AudioSourceAdapter` Interface (Stage 4 Extensibility)
 To make the backend device-agnostic for future wearable hardware (Plaud NotePin S, Anker Soundcore Work D3200), all ingestion MUST flow through `backend/app/adapters/base.py`:
 
 ```python
@@ -455,6 +548,9 @@ Every variable in `backend/.env.example` must have safe generic defaults or empt
 - `WHISPER_BACKEND=faster-whisper` (`faster-whisper` | `openai-api` | `mock`)
 - `WHISPER_MODEL=small`, `WHISPER_DEVICE=cpu`, `WHISPER_COMPUTE_TYPE=int8`, `WHISPER_LANGUAGE=` (empty = auto-detect)
 - `STT_API_BASE_URL=`, `STT_API_KEY=`, `STT_API_MODEL=whisper-1`
+- `DIARIZATION_BACKEND=auto` (`pyannote` | `acoustic` | `auto` | `mock`)
+- `PYANNOTE_MODEL=pyannote/speaker-diarization-3.1`, `HF_TOKEN=` (required only for `pyannote`)
+- `DIARIZATION_MIN_SPEAKERS=`, `DIARIZATION_MAX_SPEAKERS=`, `DIARIZATION_OVERLAP_MIN_SEC=0.15`
 - `LLM_BACKEND=openai-compatible` (`openai-compatible` | `gemini` | `disabled`)
 - `LLM_API_BASE_URL=https://api.openai.com/v1`, `LLM_API_KEY=`, `LLM_MODEL=gpt-4o-mini`
 - `LLM_SYSTEM_PROMPT=` (optional custom default system prompt)
@@ -473,5 +569,5 @@ Every variable in `backend/.env.example` must have safe generic defaults or empt
 2. **`.github/workflows/backend-ci.yml`**:
    - Trigger: `push` to `main`, `pull_request`, `workflow_dispatch` (filtered or full).
    - Runner: `ubuntu-latest`, Python `3.12` (`actions/setup-python@v5`).
-   - Install `ffmpeg` (via `apt-get`), install Python deps (`backend/requirements.txt` + `pytest` / `ruff`), run `ruff check` and `pytest`.
-   - Validate Docker build (`docker build backend/`) without pushing.
+   - Install `ffmpeg` (via `apt-get`), install Python deps (`backend/requirements.txt` + `pytest` / `ruff`), run `ruff check` and `pytest` (using `WHISPER_BACKEND=mock`, `DIARIZATION_BACKEND=mock`, plus direct unit tests for `acoustic` diarization and word-timestamp alignment).
+   - Validate default slim Docker build (`docker build backend/`, `INSTALL_DIARIZATION=false` by default) without pushing.

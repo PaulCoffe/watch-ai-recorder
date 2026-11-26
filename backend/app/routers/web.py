@@ -28,6 +28,7 @@ async def admin_dashboard(
             "version": __version__,
             "auth_required": settings.auth_required,
             "whisper_backend": settings.whisper_backend,
+            "diarization_backend": settings.diarization_backend,
             "llm_backend": settings.llm_backend,
         },
     )

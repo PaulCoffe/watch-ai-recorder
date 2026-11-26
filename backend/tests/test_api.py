@@ -1,4 +1,4 @@
-"""API endpoint, auth, idempotency, task toggle, and Web Admin UI tests."""
+"""API endpoint, auth, idempotency, speaker rename, task toggle, and Web Admin UI tests."""
 
 import asyncio
 import json
@@ -19,6 +19,7 @@ def _make_settings(
         data_dir=tmp_path / "data",
         api_token=api_token,
         whisper_backend="mock",
+        diarization_backend="mock",
         llm_backend="disabled",
         obsidian_export_enabled=obsidian_dir is not None,
         obsidian_export_dir=str(obsidian_dir) if obsidian_dir else "",
@@ -33,6 +34,7 @@ def test_health_endpoint_is_public(tmp_path: Path) -> None:
         body = resp.json()
         assert body["status"] == "ok"
         assert body["whisper_backend"] == "mock"
+        assert body["diarization_backend"] == "mock"
         assert body["llm_backend"] == "disabled"
         assert body["obsidian_enabled"] is False
         assert body["auth_required"] is True
@@ -44,9 +46,7 @@ def test_bearer_auth_enforcement_and_audio_query_token(
 ) -> None:
     app = create_app(_make_settings(tmp_path, api_token="my-secret-token"))
     with TestClient(app) as client:
-        # Missing token -> 401
         assert client.get("/api/v1/sessions").status_code == 401
-        # Wrong token -> 401
         assert (
             client.get(
                 "/api/v1/sessions",
@@ -54,7 +54,6 @@ def test_bearer_auth_enforcement_and_audio_query_token(
             ).status_code
             == 401
         )
-        # Valid token -> 200
         ok_resp = client.get(
             "/api/v1/sessions",
             headers={"Authorization": "Bearer my-secret-token"},
@@ -62,7 +61,6 @@ def test_bearer_auth_enforcement_and_audio_query_token(
         assert ok_resp.status_code == 200
         assert ok_resp.json()["total"] == 0
 
-        # Upload with valid token
         meta = {
             "session_id": "11111111-1111-4111-8111-111111111111",
             "started_at_ms": 1764192000000,
@@ -79,13 +77,12 @@ def test_bearer_auth_enforcement_and_audio_query_token(
         )
         assert up.status_code == 202
 
-        # Audio route rejects unauthenticated access, allows ?token=...
         audio_url = f"/api/v1/sessions/{meta['session_id']}/audio/watch"
         assert client.get(audio_url).status_code == 401
         assert client.get(f"{audio_url}?token=my-secret-token").status_code == 200
 
 
-def test_upload_idempotency_and_validation(
+def test_upload_idempotency_diarization_and_speaker_rename(
     tmp_path: Path,
     sample_wav_bytes: bytes,
 ) -> None:
@@ -106,42 +103,38 @@ def test_upload_idempotency_and_validation(
             "accel_z": -9.8,
         }
 
-        # Missing audio files -> 400
-        no_audio = client.post(
-            "/api/v1/recordings/upload",
-            data={"metadata_json": json.dumps(meta)},
+        assert (
+            client.post(
+                "/api/v1/recordings/upload",
+                data={"metadata_json": json.dumps(meta)},
+            ).status_code
+            == 400
         )
-        assert no_audio.status_code == 400
-
-        # Invalid metadata -> 422
-        bad_meta = client.post(
-            "/api/v1/recordings/upload",
-            data={"metadata_json": "{not-valid-json"},
-            files={"watch_audio": ("watch.wav", sample_wav_bytes, "audio/wav")},
+        assert (
+            client.post(
+                "/api/v1/recordings/upload",
+                data={"metadata_json": "{not-valid-json"},
+                files={"watch_audio": ("watch.wav", sample_wav_bytes, "audio/wav")},
+            ).status_code
+            == 422
         )
-        assert bad_meta.status_code == 422
-
-        # Path traversal in session_id -> 422
-        traversal_meta = {**meta, "session_id": "../escape"}
-        traversal_resp = client.post(
-            "/api/v1/recordings/upload",
-            data={"metadata_json": json.dumps(traversal_meta)},
-            files={"watch_audio": ("watch.wav", sample_wav_bytes, "audio/wav")},
+        assert (
+            client.post(
+                "/api/v1/recordings/upload",
+                data={"metadata_json": json.dumps({**meta, "session_id": "../escape"})},
+                files={"watch_audio": ("watch.wav", sample_wav_bytes, "audio/wav")},
+            ).status_code
+            == 422
         )
-        assert traversal_resp.status_code == 422
 
-        # First upload -> 202 Accepted
         first = client.post(
             "/api/v1/recordings/upload",
             data={"metadata_json": json.dumps(meta)},
             files={"watch_audio": ("watch.wav", sample_wav_bytes, "audio/wav")},
         )
         assert first.status_code == 202
-        first_body = first.json()
-        assert first_body["session_id"] == session_id
-        assert first_body["duplicate"] is False
+        assert first.json()["duplicate"] is False
 
-        # Second upload with same session_id -> 200 OK duplicate=True
         second = client.post(
             "/api/v1/recordings/upload",
             data={"metadata_json": json.dumps(meta)},
@@ -150,12 +143,12 @@ def test_upload_idempotency_and_validation(
         assert second.status_code == 200
         assert second.json()["duplicate"] is True
 
-        # Only 1 session exists and background task completed it
         listing = client.get("/api/v1/sessions")
         assert listing.status_code == 200
-        assert listing.json()["total"] == 1
+        listing_body = listing.json()
+        assert listing_body["total"] == 1
+        assert listing_body["items"][0]["speakers_count"] == 2
 
-        # Search and filter query params
         filtered = client.get("/api/v1/sessions", params={"q": "watch sync", "status": "completed"})
         assert filtered.status_code == 200
         assert filtered.json()["total"] == 1
@@ -165,15 +158,48 @@ def test_upload_idempotency_and_validation(
         detail_body = detail.json()
         assert detail_body["status"] == "completed"
         assert detail_body["audio"]["selected_track"] == "watch"
+        assert len(detail_body["speakers"]) == 2
+        assert any(u["is_overlap"] for u in detail_body["utterances"])
         assert detail_body["obsidian_exported"] is True
-        assert list(obsidian_dir.glob("*.md"))
+        md_files = list(obsidian_dir.glob("*.md"))
+        assert len(md_files) == 1
 
-        # Stream mixed m4a audio
+        # Speaker rename: blank -> 422, unknown -> 404, valid -> 200 + Obsidian re-export
+        assert (
+            client.patch(
+                f"/api/v1/sessions/{session_id}/speakers",
+                json={"speaker_id": "SPEAKER_00", "display_name": "   "},
+            ).status_code
+            == 422
+        )
+        assert (
+            client.patch(
+                f"/api/v1/sessions/{session_id}/speakers",
+                json={"speaker_id": "SPEAKER_99", "display_name": "Bob"},
+            ).status_code
+            == 404
+        )
+        renamed = client.patch(
+            f"/api/v1/sessions/{session_id}/speakers",
+            json={"speaker_id": "SPEAKER_00", "display_name": "Pavel"},
+        )
+        assert renamed.status_code == 200
+        renamed_body = renamed.json()
+        assert any(
+            sp["speaker_id"] == "SPEAKER_00" and sp["display_name"] == "Pavel"
+            for sp in renamed_body["speakers"]
+        )
+        assert any(
+            u["speaker_id"] == "SPEAKER_00" and u["speaker_name"] == "Pavel"
+            for u in renamed_body["utterances"]
+        )
+        assert "Pavel:" in renamed_body["transcript"]
+        assert "Pavel" in md_files[0].read_text(encoding="utf-8")
+
         mix_stream = client.get(f"/api/v1/sessions/{session_id}/audio/mix")
         assert mix_stream.status_code == 200
         assert len(mix_stream.content) > 500
 
-        # Reprocess endpoint returns 202
         reprocess = client.post(
             f"/api/v1/sessions/{session_id}/reprocess",
             json={"custom_prompt": "Summarize concisely."},
@@ -181,7 +207,6 @@ def test_upload_idempotency_and_validation(
         assert reprocess.status_code == 202
         assert reprocess.json()["status"] == "queued"
 
-        # Web Admin UI renders at /
         ui_resp = client.get("/")
         assert ui_resp.status_code == 200
         assert "Watch AI Recorder" in ui_resp.text
@@ -223,7 +248,6 @@ def test_patch_task_status_and_bounds(tmp_path: Path) -> None:
         assert tasks[0]["done"] is False
         assert tasks[1]["done"] is True
 
-        # Out of bounds -> 404
         patch_oob = client.patch(
             f"/api/v1/sessions/{session_id}/tasks/5",
             json={"done": True},

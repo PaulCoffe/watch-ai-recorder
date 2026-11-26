@@ -19,6 +19,7 @@ async def health_check(settings: Settings = Depends(get_settings)) -> HealthResp
         status="ok",
         version=__version__,
         whisper_backend=settings.whisper_backend,
+        diarization_backend=settings.diarization_backend,
         llm_backend=settings.llm_backend,
         obsidian_enabled=obsidian_enabled,
         auth_required=settings.auth_required,

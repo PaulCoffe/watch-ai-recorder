@@ -24,6 +24,12 @@ def _source_wikilink(source_type: str) -> str:
     return mapping.get(source_type, f"[[{source_type}]]")
 
 
+def _fmt_timestamp(sec: float) -> str:
+    total = max(0, int(sec))
+    mm, ss = divmod(total, 60)
+    return f"{mm:02d}:{ss:02d}"
+
+
 class ObsidianExporter:
     """Exports completed recording sessions as standalone Obsidian notes."""
 
@@ -63,6 +69,13 @@ class ObsidianExporter:
             "",
         ]
 
+        if session.speakers:
+            speaker_summary = ", ".join(
+                f"{sp.display_name} ({sp.talk_time_sec:.1f}s)" for sp in session.speakers
+            )
+            lines.append(f"Speakers ({len(session.speakers)}): {speaker_summary}.")
+            lines.append("")
+
         if session.key_decisions:
             lines.append("## Key Decisions")
             lines.append("")
@@ -78,14 +91,19 @@ class ObsidianExporter:
                 lines.append(f"- {box} {item.text}")
             lines.append("")
 
-        lines.extend(
-            [
-                "## Transcript",
-                "",
-                session.transcript or "_No transcript generated._",
-                "",
-            ]
-        )
+        lines.append("## Transcript")
+        lines.append("")
+        if session.utterances:
+            for utt in session.utterances:
+                ts = _fmt_timestamp(utt.start_sec)
+                label = utt.speaker_name or utt.speaker_id
+                ov = " *(overlap)*" if utt.is_overlap else ""
+                lines.append(f"- **[{ts}] {label}{ov}:** {utt.text}")
+            lines.append("")
+        else:
+            lines.append(session.transcript or "_No transcript generated._")
+            lines.append("")
+
         return "\n".join(lines)
 
     def export(self, session: SessionDetailResponse) -> Path:

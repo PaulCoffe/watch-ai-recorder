@@ -1,8 +1,8 @@
-"""Speech-to-text transcriber backends with lazy model loading and mock support."""
+"""Speech-to-text transcriber backends with word timestamps and lazy model loading."""
 
 import asyncio
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -12,9 +12,17 @@ from app.config import Settings
 
 
 @dataclass(slots=True)
+class WordTiming:
+    word: str
+    start_sec: float
+    end_sec: float
+
+
+@dataclass(slots=True)
 class TranscriptResult:
     text: str
     language: str | None = None
+    words: list[WordTiming] = field(default_factory=list)
 
 
 class BaseTranscriber(ABC):
@@ -22,28 +30,62 @@ class BaseTranscriber(ABC):
 
     @abstractmethod
     async def transcribe(self, audio_path: Path) -> TranscriptResult:
-        """Transcribe an audio file and return text + detected language."""
+        """Transcribe an audio file and return text, language, and timed words."""
+
+
+def _interpolate_segment_words(text: str, start_sec: float, end_sec: float) -> list[WordTiming]:
+    tokens = [tok for tok in text.strip().split() if tok]
+    if not tokens:
+        return []
+    span = max(end_sec - start_sec, 0.1 * len(tokens))
+    step = span / len(tokens)
+    return [
+        WordTiming(
+            word=tok,
+            start_sec=round(start_sec + idx * step, 3),
+            end_sec=round(start_sec + (idx + 1) * step, 3),
+        )
+        for idx, tok in enumerate(tokens)
+    ]
 
 
 class MockTranscriber(BaseTranscriber):
-    """Lightweight deterministic transcriber for local dev and automated tests."""
+    """Lightweight deterministic transcriber emitting word timestamps for tests."""
 
     def __init__(
         self,
-        text: str = "We agreed to deploy the self-hosted backend and verify watch sync.",
+        text: str = (
+            "We agreed to deploy the self-hosted backend and verify watch sync. "
+            "Wait, let's also double check CI APK signing."
+        ),
         language: str = "en",
+        words: list[WordTiming] | None = None,
     ) -> None:
         self.text = text
         self.language = language
+        self._words = words
 
     async def transcribe(self, audio_path: Path) -> TranscriptResult:
         if not audio_path.exists():
             raise FileNotFoundError(f"Audio file not found: {audio_path}")
-        return TranscriptResult(text=self.text, language=self.language)
+        if self._words is not None:
+            words = list(self._words)
+        else:
+            tokens = [tok for tok in self.text.split() if tok]
+            step = 0.35
+            words = [
+                WordTiming(
+                    word=tok,
+                    start_sec=round(idx * step, 3),
+                    end_sec=round((idx + 1) * step - 0.03, 3),
+                )
+                for idx, tok in enumerate(tokens)
+            ]
+        return TranscriptResult(text=self.text, language=self.language, words=words)
 
 
 class FasterWhisperTranscriber(BaseTranscriber):
-    """Local faster-whisper transcriber with lazy model initialization."""
+    """Local faster-whisper transcriber with lazy init and word-level timestamps."""
 
     def __init__(
         self,
@@ -74,10 +116,39 @@ class FasterWhisperTranscriber(BaseTranscriber):
             language=self.language,
             vad_filter=True,
             beam_size=5,
+            word_timestamps=True,
         )
-        text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
+        texts: list[str] = []
+        words: list[WordTiming] = []
+        for seg in segments:
+            seg_text = seg.text.strip()
+            if seg_text:
+                texts.append(seg_text)
+            seg_words = getattr(seg, "words", None) or []
+            if seg_words:
+                for w in seg_words:
+                    token = str(getattr(w, "word", "")).strip()
+                    if token:
+                        w_start = max(0.0, float(getattr(w, "start", seg.start)))
+                        w_end = max(w_start + 0.02, float(getattr(w, "end", w_start + 0.05)))
+                        words.append(
+                            WordTiming(
+                                word=token,
+                                start_sec=round(w_start, 3),
+                                end_sec=round(w_end, 3),
+                            )
+                        )
+            elif seg_text:
+                words.extend(
+                    _interpolate_segment_words(seg_text, float(seg.start), float(seg.end))
+                )
+
         detected_lang = getattr(info, "language", None) or self.language
-        return TranscriptResult(text=text, language=detected_lang)
+        return TranscriptResult(
+            text=" ".join(texts).strip(),
+            language=detected_lang,
+            words=words,
+        )
 
     async def transcribe(self, audio_path: Path) -> TranscriptResult:
         async with self._lock:
@@ -87,7 +158,7 @@ class FasterWhisperTranscriber(BaseTranscriber):
 
 
 class OpenAIWhisperAPITranscriber(BaseTranscriber):
-    """Remote OpenAI-compatible /audio/transcriptions STT client."""
+    """Remote OpenAI-compatible /audio/transcriptions STT client with word timestamps."""
 
     def __init__(
         self,
@@ -109,9 +180,14 @@ class OpenAIWhisperAPITranscriber(BaseTranscriber):
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
-        data: dict[str, str] = {"model": self.model, "response_format": "verbose_json"}
+        form_fields: list[tuple[str, str]] = [
+            ("model", self.model),
+            ("response_format", "verbose_json"),
+            ("timestamp_granularities[]", "word"),
+            ("timestamp_granularities[]", "segment"),
+        ]
         if self.language:
-            data["language"] = self.language
+            form_fields.append(("language", self.language))
 
         audio_bytes = audio_path.read_bytes()
         files = {"file": (audio_path.name, audio_bytes, "audio/mp4")}
@@ -120,15 +196,43 @@ class OpenAIWhisperAPITranscriber(BaseTranscriber):
             resp = await client.post(
                 f"{self.base_url}/audio/transcriptions",
                 headers=headers,
-                data=data,
+                data=form_fields,
                 files=files,
             )
             resp.raise_for_status()
             payload = resp.json()
 
+        words: list[WordTiming] = []
+        raw_words = payload.get("words") or []
+        if isinstance(raw_words, list) and raw_words:
+            for item in raw_words:
+                token = str(item.get("word", "")).strip()
+                if token:
+                    w_start = max(0.0, float(item.get("start", 0.0)))
+                    w_end = max(w_start + 0.02, float(item.get("end", w_start + 0.05)))
+                    words.append(
+                        WordTiming(
+                            word=token,
+                            start_sec=round(w_start, 3),
+                            end_sec=round(w_end, 3),
+                        )
+                    )
+        else:
+            for seg in payload.get("segments") or []:
+                seg_text = str(seg.get("text", "")).strip()
+                if seg_text:
+                    words.extend(
+                        _interpolate_segment_words(
+                            seg_text,
+                            float(seg.get("start", 0.0)),
+                            float(seg.get("end", 0.0)),
+                        )
+                    )
+
         return TranscriptResult(
             text=str(payload.get("text", "")).strip(),
             language=payload.get("language") or self.language,
+            words=words,
         )
 
 

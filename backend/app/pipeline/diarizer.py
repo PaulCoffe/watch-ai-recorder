@@ -1,0 +1,520 @@
+"""Multi-speaker diarization (pyannote, zero-torch acoustic fallback, mock) and alignment."""
+
+import asyncio
+import importlib.util
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from scipy.cluster.hierarchy import fcluster, linkage
+from scipy.fft import dct
+from scipy.spatial.distance import pdist
+
+from app.audio.mixer import SAMPLE_RATE_HZ, decode_to_mono_16k
+from app.config import Settings
+from app.db.schemas import SpeakerInfo, TranscriptUtterance
+from app.pipeline.transcriber import WordTiming
+
+
+@dataclass(slots=True)
+class SpeakerTurn:
+    speaker_id: str
+    start_sec: float
+    end_sec: float
+
+
+@dataclass(slots=True)
+class DiarizationResult:
+    turns: list[SpeakerTurn]
+    speakers: list[str]
+    backend_used: str
+
+
+class BaseDiarizer(ABC):
+    """Abstract interface for multi-speaker diarization backends."""
+
+    @abstractmethod
+    async def diarize(self, audio_path: Path) -> DiarizationResult:
+        """Return chronological speaker turns (including overlapping turns)."""
+
+
+class MockDiarizer(BaseDiarizer):
+    """Deterministic multi-speaker diarizer with overlapping interruption for tests."""
+
+    def __init__(self, turns: list[SpeakerTurn] | None = None) -> None:
+        self._turns = turns
+
+    async def diarize(self, audio_path: Path) -> DiarizationResult:
+        if not audio_path.exists():
+            raise FileNotFoundError(f"Audio file not found: {audio_path}")
+        turns = self._turns or [
+            SpeakerTurn("SPEAKER_00", 0.0, 2.75),
+            SpeakerTurn("SPEAKER_01", 2.40, 5.20),
+            SpeakerTurn("SPEAKER_00", 5.25, 8.00),
+        ]
+        speakers = list(dict.fromkeys(t.speaker_id for t in turns))
+        return DiarizationResult(turns=turns, speakers=speakers, backend_used="mock")
+
+
+class PyannoteDiarizer(BaseDiarizer):
+    """pyannote/speaker-diarization-3.1 backend with lazy pipeline loading."""
+
+    def __init__(
+        self,
+        model_id: str = "pyannote/speaker-diarization-3.1",
+        hf_token: str = "",
+        min_speakers: int | None = None,
+        max_speakers: int | None = None,
+    ) -> None:
+        self.model_id = model_id
+        self.hf_token = hf_token.strip()
+        self.min_speakers = min_speakers
+        self.max_speakers = max_speakers
+        self._pipeline: Any = None
+        self._lock = asyncio.Lock()
+
+    def _load_pipeline_sync(self) -> Any:
+        if not self.hf_token:
+            raise ValueError("HF_TOKEN is required when DIARIZATION_BACKEND=pyannote")
+        from pyannote.audio import Pipeline
+
+        try:
+            return Pipeline.from_pretrained(self.model_id, token=self.hf_token)
+        except TypeError:
+            return Pipeline.from_pretrained(self.model_id, use_auth_token=self.hf_token)
+
+    def _run_pipeline_sync(self, pipeline: Any, audio_path: Path) -> DiarizationResult:
+        kwargs: dict[str, Any] = {}
+        if self.min_speakers is not None:
+            kwargs["min_speakers"] = self.min_speakers
+        if self.max_speakers is not None:
+            kwargs["max_speakers"] = self.max_speakers
+
+        output = pipeline(str(audio_path), **kwargs)
+        annotation = getattr(output, "speaker_diarization", output)
+
+        raw_turns: list[SpeakerTurn] = []
+        canonical_map: dict[str, str] = {}
+        for turn, _, raw_label in annotation.itertracks(yield_label=True):
+            label_str = str(raw_label)
+            if label_str not in canonical_map:
+                canonical_map[label_str] = f"SPEAKER_{len(canonical_map):02d}"
+            raw_turns.append(
+                SpeakerTurn(
+                    speaker_id=canonical_map[label_str],
+                    start_sec=round(max(0.0, float(turn.start)), 3),
+                    end_sec=round(max(float(turn.start), float(turn.end)), 3),
+                )
+            )
+
+        raw_turns.sort(key=lambda t: (t.start_sec, t.end_sec))
+        speakers = list(dict.fromkeys(t.speaker_id for t in raw_turns))
+        return DiarizationResult(turns=raw_turns, speakers=speakers, backend_used="pyannote")
+
+    async def diarize(self, audio_path: Path) -> DiarizationResult:
+        async with self._lock:
+            if self._pipeline is None:
+                self._pipeline = await asyncio.to_thread(self._load_pipeline_sync)
+        return await asyncio.to_thread(self._run_pipeline_sync, self._pipeline, audio_path)
+
+
+def _hz_to_mel(hz: np.ndarray) -> np.ndarray:
+    return 2595.0 * np.log10(1.0 + hz / 700.0)
+
+
+def _mel_to_hz(mel: np.ndarray) -> np.ndarray:
+    return 700.0 * (10.0 ** (mel / 2595.0) - 1.0)
+
+
+def _build_mel_filterbank(
+    sample_rate: int = SAMPLE_RATE_HZ,
+    n_fft: int = 512,
+    n_mels: int = 24,
+    f_min: float = 80.0,
+    f_max: float = 7600.0,
+) -> np.ndarray:
+    mel_lo = _hz_to_mel(np.array([f_min]))[0]
+    mel_hi = _hz_to_mel(np.array([f_max]))[0]
+    mel_points = np.linspace(mel_lo, mel_hi, n_mels + 2)
+    hz_points = _mel_to_hz(mel_points)
+    bins = np.floor((n_fft + 1) * hz_points / sample_rate).astype(int)
+    fbank = np.zeros((n_mels, n_fft // 2 + 1), dtype=np.float64)
+    for m in range(1, n_mels + 1):
+        left, center, right = bins[m - 1], bins[m], bins[m + 1]
+        if center > left:
+            for k in range(left, center):
+                fbank[m - 1, k] = (k - left) / (center - left)
+        if right > center:
+            for k in range(center, right):
+                fbank[m - 1, k] = (right - k) / (right - center)
+    return fbank
+
+
+_MEL_FBANK = _build_mel_filterbank()
+
+
+def _extract_segment_embedding(
+    samples: np.ndarray,
+    sample_rate: int = SAMPLE_RATE_HZ,
+) -> np.ndarray:
+    """Compute a volume-invariant 16-D MFCC + spectral shape speaker embedding."""
+    frame_len = int(0.025 * sample_rate)
+    hop_len = int(0.010 * sample_rate)
+    if len(samples) < frame_len:
+        padded = np.zeros(frame_len, dtype=np.float64)
+        padded[: len(samples)] = samples
+        frames = padded[None, :]
+    else:
+        n_frames = 1 + (len(samples) - frame_len) // hop_len
+        idx = np.arange(frame_len)[None, :] + np.arange(n_frames)[:, None] * hop_len
+        frames = samples[idx].astype(np.float64)
+
+    window = np.hanning(frame_len)[None, :]
+    spec = np.abs(np.fft.rfft(frames * window, n=512, axis=1)) ** 2
+    mel_energies = np.maximum(spec @ _MEL_FBANK.T, 1e-10)
+    log_mel = np.log(mel_energies)
+    mfccs = dct(log_mel, type=2, axis=1, norm="ortho")[:, 1:16]  # skip c0 loudness
+
+    freqs = np.fft.rfftfreq(512, d=1.0 / sample_rate)[None, :]
+    spec_sum = np.maximum(np.sum(spec, axis=1, keepdims=True), 1e-10)
+    centroid_khz = np.sum(spec * freqs, axis=1, keepdims=True) / spec_sum / 1000.0
+
+    # Keep only active voiced frames so silence does not dilute vocal timbre.
+    frame_rms = np.sqrt(np.mean(frames**2, axis=1))
+    active_mask = frame_rms >= max(float(np.percentile(frame_rms, 30)), 1e-5)
+    feats = np.hstack([mfccs, centroid_khz])
+    if np.any(active_mask):
+        feats = feats[active_mask]
+
+    emb = np.mean(feats, axis=0)
+    norm = float(np.linalg.norm(emb))
+    return emb / norm if norm > 1e-8 else emb
+
+
+def diarize_pcm_acoustic(
+    samples: np.ndarray,
+    sample_rate: int = SAMPLE_RATE_HZ,
+    min_speakers: int | None = None,
+    max_speakers: int | None = None,
+    distance_threshold: float = 0.20,
+) -> DiarizationResult:
+    """Zero-torch VAD + MFCC embedding + hierarchical cosine clustering diarizer."""
+    if len(samples) < int(0.2 * sample_rate):
+        return DiarizationResult(turns=[], speakers=[], backend_used="acoustic")
+
+    frame_len = int(0.025 * sample_rate)
+    hop_len = int(0.010 * sample_rate)
+    n_frames = max(1, 1 + (len(samples) - frame_len) // hop_len)
+    idx = np.arange(frame_len)[None, :] + np.arange(n_frames)[:, None] * hop_len
+    frames = samples[idx]
+    rms = np.sqrt(np.mean(frames.astype(np.float64) ** 2, axis=1))
+
+    noise_floor = float(np.percentile(rms, 15))
+    peak_rms = float(np.percentile(rms, 95))
+    if peak_rms < 1e-4:
+        return DiarizationResult(turns=[], speakers=[], backend_used="acoustic")
+
+    vad_thresh = max(noise_floor * 2.5, peak_rms * 0.14, 0.004)
+    voiced = rms >= vad_thresh
+
+    # Smooth short <= 150 ms micro-pauses inside speech turns
+    hangover = int(0.15 / 0.010)
+    smoothed = voiced.copy()
+    gap = 0
+    in_speech = False
+    for i, val in enumerate(voiced):
+        if val:
+            if in_speech and 0 < gap <= hangover:
+                smoothed[i - gap : i] = True
+            in_speech = True
+            gap = 0
+        elif in_speech:
+            gap += 1
+
+    # Extract contiguous voiced intervals >= 0.25s; chunk very long intervals into ~2.0s windows
+    raw_spans: list[tuple[int, int]] = []
+    start_idx: int | None = None
+    for i, val in enumerate(smoothed):
+        if val and start_idx is None:
+            start_idx = i
+        elif not val and start_idx is not None:
+            if (i - start_idx) * hop_len >= int(0.25 * sample_rate):
+                raw_spans.append((start_idx * hop_len, min(len(samples), i * hop_len + frame_len)))
+            start_idx = None
+    if start_idx is not None:
+        if (len(smoothed) - start_idx) * hop_len >= int(0.25 * sample_rate):
+            raw_spans.append((start_idx * hop_len, len(samples)))
+
+    if not raw_spans:
+        return DiarizationResult(turns=[], speakers=[], backend_used="acoustic")
+
+    chunk_samples = int(2.0 * sample_rate)
+    segments: list[tuple[int, int]] = []
+    for s_idx, e_idx in raw_spans:
+        if (e_idx - s_idx) <= int(2.8 * sample_rate):
+            segments.append((s_idx, e_idx))
+        else:
+            pos = s_idx
+            while pos < e_idx:
+                end = min(e_idx, pos + chunk_samples)
+                if (e_idx - end) < int(0.6 * sample_rate):
+                    end = e_idx
+                segments.append((pos, end))
+                pos = end
+
+    if len(segments) == 1:
+        s0, e0 = segments[0]
+        turn = SpeakerTurn("SPEAKER_00", round(s0 / sample_rate, 3), round(e0 / sample_rate, 3))
+        return DiarizationResult(turns=[turn], speakers=["SPEAKER_00"], backend_used="acoustic")
+
+    embeddings = np.vstack(
+        [_extract_segment_embedding(samples[s:e], sample_rate) for s, e in segments]
+    )
+    dists = pdist(embeddings, metric="cosine")
+    dists = np.nan_to_num(dists, nan=0.0, posinf=1.0, neginf=0.0)
+    z_mat = linkage(dists, method="average")
+
+    if max_speakers is not None and max_speakers >= 1:
+        n_clust = min(max_speakers, len(segments))
+        labels = fcluster(z_mat, t=n_clust, criterion="maxclust")
+    else:
+        labels = fcluster(z_mat, t=distance_threshold, criterion="distance")
+
+    if min_speakers is not None and len(set(labels)) < min(min_speakers, len(segments)):
+        labels = fcluster(z_mat, t=min(min_speakers, len(segments)), criterion="maxclust")
+
+    # Canonicalize speaker labels in chronological order and merge adjacent same-speaker segments
+    canonical: dict[int, str] = {}
+    turns: list[SpeakerTurn] = []
+    for (s_idx, e_idx), raw_lbl in zip(segments, labels, strict=True):
+        lbl_int = int(raw_lbl)
+        if lbl_int not in canonical:
+            canonical[lbl_int] = f"SPEAKER_{len(canonical):02d}"
+        sid = canonical[lbl_int]
+        start_s = round(s_idx / sample_rate, 3)
+        end_s = round(e_idx / sample_rate, 3)
+        if turns and turns[-1].speaker_id == sid and (start_s - turns[-1].end_sec) <= 0.35:
+            turns[-1].end_sec = max(turns[-1].end_sec, end_s)
+        else:
+            turns.append(SpeakerTurn(speaker_id=sid, start_sec=start_s, end_sec=end_s))
+
+    speakers = list(dict.fromkeys(t.speaker_id for t in turns))
+    return DiarizationResult(turns=turns, speakers=speakers, backend_used="acoustic")
+
+
+class AcousticDiarizer(BaseDiarizer):
+    """Lightweight zero-torch speaker diarizer using VAD + MFCC + scipy clustering."""
+
+    def __init__(
+        self,
+        min_speakers: int | None = None,
+        max_speakers: int | None = None,
+    ) -> None:
+        self.min_speakers = min_speakers
+        self.max_speakers = max_speakers
+
+    async def diarize(self, audio_path: Path) -> DiarizationResult:
+        pcm = await decode_to_mono_16k(audio_path)
+        return await asyncio.to_thread(
+            diarize_pcm_acoustic,
+            pcm,
+            SAMPLE_RATE_HZ,
+            self.min_speakers,
+            self.max_speakers,
+        )
+
+
+def format_diarized_transcript(utterances: list[TranscriptUtterance]) -> str:
+    """Format utterances chronologically as `[MM:SS] Display Name: text`."""
+    lines: list[str] = []
+    for utt in utterances:
+        total_sec = max(0, int(utt.start_sec))
+        mm, ss = divmod(total_sec, 60)
+        label = utt.speaker_name or utt.speaker_id
+        overlap_tag = " (overlap)" if utt.is_overlap else ""
+        lines.append(f"[{mm:02d}:{ss:02d}] {label}{overlap_tag}: {utt.text}")
+    return "\n".join(lines)
+
+
+def recalculate_speakers_from_utterances(
+    utterances: list[TranscriptUtterance],
+    existing_names: dict[str, str] | None = None,
+) -> list[SpeakerInfo]:
+    """Aggregate total talk_time_sec per speaker in appearance order."""
+    names = existing_names or {}
+    totals: dict[str, float] = {}
+    display_map: dict[str, str] = {}
+
+    for utt in utterances:
+        sid = utt.speaker_id
+        totals[sid] = totals.get(sid, 0.0) + max(0.0, utt.end_sec - utt.start_sec)
+        if sid not in display_map:
+            display_map[sid] = (
+                names.get(sid)
+                or utt.speaker_name
+                or f"Speaker {len(display_map) + 1}"
+            )
+
+    return [
+        SpeakerInfo(
+            speaker_id=sid,
+            display_name=display_map[sid],
+            talk_time_sec=round(totals[sid], 2),
+        )
+        for sid in totals
+    ]
+
+
+def align_words_with_turns(
+    words: list[WordTiming],
+    turns: list[SpeakerTurn],
+    fallback_text: str = "",
+    overlap_min_sec: float = 0.15,
+    speaker_names: dict[str, str] | None = None,
+) -> tuple[list[TranscriptUtterance], list[SpeakerInfo], str]:
+    """Align Whisper word timings against diarization speaker turns and detect overlaps."""
+    names_lookup = dict(speaker_names or {})
+
+    if not words:
+        cleaned = fallback_text.strip()
+        if not cleaned:
+            return [], [], ""
+        sid = turns[0].speaker_id if turns else "SPEAKER_00"
+        name = names_lookup.get(sid, "Speaker 1")
+        end_s = turns[-1].end_sec if turns else 1.0
+        utt = TranscriptUtterance(
+            speaker_id=sid,
+            speaker_name=name,
+            start_sec=0.0,
+            end_sec=round(max(0.0, end_s), 3),
+            text=cleaned,
+            is_overlap=False,
+        )
+        speakers = recalculate_speakers_from_utterances([utt], names_lookup)
+        return [utt], speakers, format_diarized_transcript([utt])
+
+    if not turns:
+        utt = TranscriptUtterance(
+            speaker_id="SPEAKER_00",
+            speaker_name=names_lookup.get("SPEAKER_00", "Speaker 1"),
+            start_sec=round(words[0].start_sec, 3),
+            end_sec=round(max(words[-1].end_sec, words[0].start_sec), 3),
+            text=" ".join(w.word for w in words).strip(),
+            is_overlap=False,
+        )
+        speakers = recalculate_speakers_from_utterances([utt], names_lookup)
+        return [utt], speakers, format_diarized_transcript([utt])
+
+    # Precompute pairwise overlap windows between distinct speakers' turns
+    overlap_windows: list[tuple[float, float]] = []
+    for i, t1 in enumerate(turns):
+        for t2 in turns[i + 1 :]:
+            if t1.speaker_id == t2.speaker_id:
+                continue
+            ov_start = max(t1.start_sec, t2.start_sec)
+            ov_end = min(t1.end_sec, t2.end_sec)
+            if (ov_end - ov_start) >= overlap_min_sec:
+                overlap_windows.append((ov_start, ov_end))
+
+    assigned_words: list[tuple[WordTiming, str, bool]] = []
+    prev_speaker = turns[0].speaker_id
+
+    for w in words:
+        w_start = max(0.0, w.start_sec)
+        w_end = max(w_start + 0.02, w.end_sec)
+
+        overlaps_by_speaker: dict[str, float] = {}
+        for turn in turns:
+            ov = min(w_end, turn.end_sec) - max(w_start, turn.start_sec)
+            if ov > 0.0:
+                overlaps_by_speaker[turn.speaker_id] = (
+                    overlaps_by_speaker.get(turn.speaker_id, 0.0) + ov
+                )
+
+        if overlaps_by_speaker:
+            best_speaker = max(overlaps_by_speaker.items(), key=lambda kv: kv[1])[0]
+        else:
+            # Nearest turn within 0.5s gap, else previous speaker
+            nearest_sid: str | None = None
+            nearest_gap = 0.5
+            for turn in turns:
+                gap = max(turn.start_sec - w_end, w_start - turn.end_sec, 0.0)
+                if gap <= nearest_gap:
+                    nearest_gap = gap
+                    nearest_sid = turn.speaker_id
+            best_speaker = nearest_sid or prev_speaker
+
+        prev_speaker = best_speaker
+
+        # Word is marked overlap if it intersects a multi-speaker overlap region
+        word_is_overlap = any(
+            min(w_end, ov_end) - max(w_start, ov_start) > 0.0
+            for ov_start, ov_end in overlap_windows
+        )
+        assigned_words.append((w, best_speaker, word_is_overlap))
+
+    # Group consecutive words with same speaker & overlap state and <= 1.2s pause
+    utterances: list[TranscriptUtterance] = []
+    speaker_order: dict[str, str] = {}
+
+    def _display_for(sid: str) -> str:
+        if sid not in speaker_order:
+            speaker_order[sid] = names_lookup.get(sid) or f"Speaker {len(speaker_order) + 1}"
+        return speaker_order[sid]
+
+    for w, sid, is_ov in assigned_words:
+        if (
+            utterances
+            and utterances[-1].speaker_id == sid
+            and utterances[-1].is_overlap == is_ov
+            and (w.start_sec - utterances[-1].end_sec) <= 1.2
+        ):
+            utterances[-1].end_sec = round(max(utterances[-1].end_sec, w.end_sec), 3)
+            utterances[-1].text = f"{utterances[-1].text} {w.word}".strip()
+        else:
+            utterances.append(
+                TranscriptUtterance(
+                    speaker_id=sid,
+                    speaker_name=_display_for(sid),
+                    start_sec=round(max(0.0, w.start_sec), 3),
+                    end_sec=round(max(w.start_sec, w.end_sec), 3),
+                    text=w.word,
+                    is_overlap=is_ov,
+                )
+            )
+
+    speakers = recalculate_speakers_from_utterances(utterances, speaker_order)
+    formatted = format_diarized_transcript(utterances)
+    return utterances, speakers, formatted
+
+
+def build_diarizer(settings: Settings) -> BaseDiarizer:
+    """Resolve the configured diarization backend."""
+    backend = settings.diarization_backend
+    if backend == "mock":
+        return MockDiarizer()
+
+    if backend == "auto":
+        try:
+            pyannote_installed = importlib.util.find_spec("pyannote.audio") is not None
+        except ModuleNotFoundError:
+            pyannote_installed = False
+        if pyannote_installed and settings.hf_token.strip():
+            backend = "pyannote"
+        else:
+            backend = "acoustic"
+
+    if backend == "pyannote":
+        return PyannoteDiarizer(
+            model_id=settings.pyannote_model,
+            hf_token=settings.hf_token,
+            min_speakers=settings.diarization_min_speakers,
+            max_speakers=settings.diarization_max_speakers,
+        )
+
+    return AcousticDiarizer(
+        min_speakers=settings.diarization_min_speakers,
+        max_speakers=settings.diarization_max_speakers,
+    )

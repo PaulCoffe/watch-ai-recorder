@@ -2,9 +2,9 @@
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -38,6 +38,13 @@ class Settings(BaseSettings):
     stt_api_key: str = ""
     stt_api_model: str = "whisper-1"
 
+    diarization_backend: Literal["pyannote", "acoustic", "auto", "mock"] = "auto"
+    pyannote_model: str = "pyannote/speaker-diarization-3.1"
+    hf_token: str = ""
+    diarization_min_speakers: int | None = None
+    diarization_max_speakers: int | None = None
+    diarization_overlap_min_sec: float = 0.15
+
     llm_backend: Literal["openai-compatible", "gemini", "disabled"] = "openai-compatible"
     llm_api_base_url: str = Field(
         default="https://api.openai.com/v1",
@@ -52,6 +59,13 @@ class Settings(BaseSettings):
 
     obsidian_export_enabled: bool = False
     obsidian_export_dir: str = ""
+
+    @field_validator("diarization_min_speakers", "diarization_max_speakers", mode="before")
+    @classmethod
+    def _empty_str_to_none(cls, value: Any) -> Any:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     @property
     def recordings_dir(self) -> Path:

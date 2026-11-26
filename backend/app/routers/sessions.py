@@ -1,4 +1,4 @@
-"""Sessions query, audio streaming, reprocessing, and task toggle endpoints."""
+"""Sessions query, audio streaming, reprocessing, task & speaker endpoints."""
 
 import json
 import mimetypes
@@ -10,6 +10,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import verify_audio_token, verify_bearer_token
+from app.config import Settings, get_settings
 from app.db.database import get_db_session
 from app.db.models import SessionRecord, utc_now
 from app.db.schemas import (
@@ -17,12 +18,17 @@ from app.db.schemas import (
     ReprocessResponse,
     SessionDetailResponse,
     SessionListResponse,
+    SpeakerInfo,
+    SpeakerRenameRequest,
     TaskItem,
     TaskPatchRequest,
     TrackType,
+    TranscriptUtterance,
     record_to_detail,
     record_to_summary,
 )
+from app.pipeline.diarizer import format_diarized_transcript
+from app.pipeline.obsidian import ObsidianExporter
 from app.pipeline.processor import SessionProcessor
 
 router = APIRouter(prefix="/api/v1/sessions", tags=["sessions"])
@@ -149,7 +155,7 @@ async def reprocess_session(
     body: ReprocessRequest | None = None,
     db: AsyncSession = Depends(get_db_session),
 ) -> ReprocessResponse:
-    """Re-run mixing, transcription, and LLM analysis for an existing session."""
+    """Re-run mixing, transcription, diarization, and LLM analysis for an existing session."""
     record = await db.scalar(
         select(SessionRecord).where(SessionRecord.session_id == session_id)
     )
@@ -214,3 +220,68 @@ async def update_task_status(
         else TaskItem(text=str(el), done=False)
         for el in raw_items
     ]
+
+
+@router.patch(
+    "/{session_id}/speakers",
+    response_model=SessionDetailResponse,
+    dependencies=[Depends(verify_bearer_token)],
+)
+async def rename_session_speaker(
+    session_id: str,
+    payload: SpeakerRenameRequest,
+    db: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_settings),
+) -> SessionDetailResponse:
+    """Rename a diarized speaker across utterances, transcript, and Obsidian export."""
+    record = await db.scalar(
+        select(SessionRecord).where(SessionRecord.session_id == session_id)
+    )
+    if record is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+
+    raw_speakers = json.loads(record.speakers_json or "[]")
+    raw_utterances = json.loads(record.utterances_json or "[]")
+    speakers = [SpeakerInfo.model_validate(sp) for sp in raw_speakers if isinstance(sp, dict)]
+    utterances = [
+        TranscriptUtterance.model_validate(u) for u in raw_utterances if isinstance(u, dict)
+    ]
+
+    found_speaker = False
+    for sp in speakers:
+        if sp.speaker_id == payload.speaker_id:
+            sp.display_name = payload.display_name
+            found_speaker = True
+
+    for utt in utterances:
+        if utt.speaker_id == payload.speaker_id:
+            utt.speaker_name = payload.display_name
+            found_speaker = True
+
+    if not found_speaker:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Speaker '{payload.speaker_id}' not found in session",
+        )
+
+    record.speakers_json = json.dumps([sp.model_dump() for sp in speakers])
+    record.utterances_json = json.dumps([u.model_dump() for u in utterances])
+    record.speakers_count = len(speakers)
+    if utterances:
+        record.transcript = format_diarized_transcript(utterances)
+    record.updated_at = utc_now()
+
+    detail = record_to_detail(record)
+    if (
+        settings.obsidian_export_enabled
+        and settings.obsidian_export_dir.strip()
+        and record.status != "filtered_noise"
+    ):
+        exporter = ObsidianExporter(settings.obsidian_export_dir.strip())
+        export_path = exporter.export(detail)
+        record.obsidian_exported = True
+        record.obsidian_file_path = str(export_path)
+        detail = record_to_detail(record)
+
+    await db.commit()
+    return detail

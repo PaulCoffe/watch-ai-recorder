@@ -4,7 +4,7 @@ import json
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.db.models import SessionRecord
 
@@ -37,6 +37,7 @@ class HealthResponse(BaseModel):
     status: str = "ok"
     version: str
     whisper_backend: str
+    diarization_backend: str
     llm_backend: str
     obsidian_enabled: bool
     auth_required: bool
@@ -71,6 +72,34 @@ class TaskItem(BaseModel):
     done: bool = False
 
 
+class TranscriptUtterance(BaseModel):
+    speaker_id: str
+    speaker_name: str | None = None
+    start_sec: float = Field(ge=0.0)
+    end_sec: float = Field(ge=0.0)
+    text: str
+    is_overlap: bool = False
+
+
+class SpeakerInfo(BaseModel):
+    speaker_id: str
+    display_name: str
+    talk_time_sec: float = Field(ge=0.0)
+
+
+class SpeakerRenameRequest(BaseModel):
+    speaker_id: str = Field(min_length=1, max_length=64)
+    display_name: str = Field(min_length=1, max_length=80)
+
+    @field_validator("speaker_id", "display_name")
+    @classmethod
+    def _must_not_be_blank(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("Value must not be blank")
+        return stripped
+
+
 class TelemetryInfo(BaseModel):
     in_pocket: bool = False
     is_flat_face_down: bool = False
@@ -102,6 +131,7 @@ class SessionSummaryItem(BaseModel):
     summary: str | None = None
     tags: list[str] = Field(default_factory=list)
     selected_track: str | None = None
+    speakers_count: int = 0
     action_items_count: int = 0
     obsidian_exported: bool = False
     created_at: str
@@ -129,6 +159,8 @@ class SessionDetailResponse(BaseModel):
     action_items: list[TaskItem] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
     transcript: str | None = None
+    utterances: list[TranscriptUtterance] = Field(default_factory=list)
+    speakers: list[SpeakerInfo] = Field(default_factory=list)
     language: str | None = None
     telemetry: TelemetryInfo
     audio: AudioInfo
@@ -167,6 +199,7 @@ def record_to_summary(record: SessionRecord) -> SessionSummaryItem:
         summary=record.summary,
         tags=tags,
         selected_track=record.selected_track,
+        speakers_count=record.speakers_count or 0,
         action_items_count=len(action_items),
         obsidian_exported=record.obsidian_exported,
         created_at=format_utc_iso(record.created_at),
@@ -185,6 +218,18 @@ def record_to_detail(record: SessionRecord) -> SessionDetailResponse:
         for item in raw_items
     ]
     tags = [str(t) for t in _safe_json_list(record.tags_json)]
+    raw_utterances = _safe_json_list(record.utterances_json)
+    utterances = [
+        TranscriptUtterance.model_validate(u)
+        for u in raw_utterances
+        if isinstance(u, dict)
+    ]
+    raw_speakers = _safe_json_list(record.speakers_json)
+    speakers = [
+        SpeakerInfo.model_validate(sp)
+        for sp in raw_speakers
+        if isinstance(sp, dict)
+    ]
     base_audio = f"/api/v1/sessions/{record.session_id}/audio"
 
     return SessionDetailResponse(
@@ -201,6 +246,8 @@ def record_to_detail(record: SessionRecord) -> SessionDetailResponse:
         action_items=action_items,
         tags=tags,
         transcript=record.transcript,
+        utterances=utterances,
+        speakers=speakers,
         language=record.language,
         telemetry=TelemetryInfo(
             in_pocket=record.in_pocket,

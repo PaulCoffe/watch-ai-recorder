@@ -156,6 +156,27 @@ class SelfHostedClient(private val client: OkHttpClient) {
         executeJson(request) { Unit }
     }
 
+    suspend fun renameSpeaker(
+        serverUrl: String,
+        bearerToken: String,
+        sessionId: String,
+        speakerId: String,
+        displayName: String,
+    ): RemoteSessionDetail = withContext(Dispatchers.IO) {
+        val base = serverUrl.trim().trimEnd('/')
+        val payload = ApiJson.encodeToString(
+            SpeakerRenameRequest(speakerId = speakerId, displayName = displayName.trim()),
+        )
+        val request = Request.Builder()
+            .url("$base/api/v1/sessions/$sessionId/speakers")
+            .applyAuth(bearerToken)
+            .patch(payload.toRequestBody("application/json".toMediaType()))
+            .build()
+        executeJson(request) { body ->
+            ApiJson.decodeFromString(RemoteSessionDetail.serializer(), body)
+        }
+    }
+
     suspend fun syncSessionDetailToRoom(
         serverUrl: String,
         bearerToken: String,
@@ -188,6 +209,9 @@ class SelfHostedClient(private val client: OkHttpClient) {
                 summary = detail.summary,
                 keyDecisionsJson = ApiJson.encodeToString(detail.keyDecisions),
                 tagsJson = ApiJson.encodeToString(detail.tags),
+                utterancesJson = ApiJson.encodeToString(detail.utterances),
+                speakersJson = ApiJson.encodeToString(detail.speakers),
+                speakersCount = detail.speakers.size,
                 transcript = detail.transcript,
                 language = detail.language,
                 inPocket = detail.telemetry?.inPocket ?: existing?.inPocket ?: false,
