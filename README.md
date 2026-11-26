@@ -1,5 +1,9 @@
 # Watch AI Recorder
 
+[English](#english) | [Русский](#русский)
+
+<a id="english"></a>
+
 Open-source dual-microphone AI voice recorder powered by **Wear OS** (Samsung Galaxy Watch 4/5/6/7 and other Wear OS 3+ watches) paired with an **Android companion smartphone** (e.g. Samsung Galaxy S25) and a modular **FastAPI + Docker** backend.
 
 Press the physical watch button twice to silently start or stop recording (with haptic feedback only, no lingering UI). Your watch captures close-range voice while your phone automatically evaluates its sensors (table face-down vs. inside a pocket) to record a second high-clarity track in duet mode. Audio is acoustically aligned, SNR-gated, transcribed, summarized into notes and action items, and synced to your chosen destination.
@@ -113,3 +117,67 @@ All module boundaries, Wearable DataLayer paths, JSON payloads, REST API schemas
 ## License
 
 Released under the [MIT License](LICENSE).
+
+
+---
+
+<a id="русский"></a>
+
+## Русский
+
+Open-Source AI-диктофон с двойной записью для **Wear OS** (Samsung Galaxy Watch 4/5/6/7 и другие часы на Wear OS 3+) в паре со смартфоном на **Android** (например, Samsung Galaxy S25) и модульным бэкендом на **FastAPI + Docker**.
+
+Двойное нажатие физической кнопки на часах мгновенно запускает или останавливает запись в фоне (только виброотклик, без удержания экрана). Часы пишут ближний голос, а смартфон по датчикам проверяет своё положение (лежит на столе экраном вниз или находится в кармане) и при необходимости пишет вторую чистую дорожку. На сервере дорожки выравниваются по звуковой волне, фильтруются по качеству речи (SNR), расшифровываются, превращаются в структурированное саммари с задачами и сохраняются в выбранное хранилище.
+
+> **Open-Source и приватность:** в коде нет ни одного захардкоженного сервера, IP-адреса, токена, API-ключа или личного пути. Все адреса, ключи, промпты и папки экспорта настраиваются в интерфейсе мобильного приложения или в `backend/.env`.
+
+### Архитектура проекта
+
+- **`wear/` (Приложение для часов, Kotlin + Wear Compose):**
+  - **Мгновенный переключатель без UI:** привязывается к двойному нажатию верхней физической кнопки часов. При запуске проверяет статус `ForegroundService` (`microphone`), включает или выключает запись `.m4a` (AAC) и сразу закрывается (`finish()`).
+  - **Тактильный отклик:** 1 короткий вибросигнал при старте записи, 2 отчётливых вибросигнала при остановке.
+  - **Синхронизация и автономный фолбэк:** отправляет команды `START`/`STOP` на телефон через `Wearable.getMessageClient`, передаёт аудиофайл через `ChannelClient` с подтверждением доставки (ACK) и умеет отправлять запись напрямую на ваш сервер по Wi-Fi, если телефона не было рядом.
+- **`mobile/` (Приложение-компаньон для Android, Kotlin + Jetpack Compose):**
+  - **Надёжный старт из фона (Android 15/16):** перехватывает команду часов через `WearableListenerService` и использует прозрачную `MicTriggerActivity` (`SYSTEM_ALERT_WINDOW`) для гарантированного запуска микрофона при выключенном экране.
+  - **Умный фильтр «стол экраном вниз vs карман»:** анализирует датчики приближения, освещённости (lux) и акселерометр (`accel_z`). Если смартфон лежит горизонтально на столе (`accel_z ≈ -9.8 м/с²`), он продолжает запись даже экраном вниз; флаг `in_pocket = true` выставляется только при совпадении темноты, перекрытого датчика приближения и наклона/движения.
+  - **Интерфейс AI-диктофона:** лента записей по дням, плеер с переключением дорожек (*Итоговый микс / Часы / Телефон*), саммари, ключевые решения, интерактивные чекбоксы задач, полный текст расшифровки, поиск и выбор режима работы (*Авто / Только часы / Всегда дуэт*).
+- **`backend/` (Self-Hosted микросервис, Python 3.12 + FastAPI + Docker):**
+  - **Акустическая синхронизация и умное сведение:** выравнивает дорожки часов и телефона кросс-корреляцией (`scipy`) для компенсации задержки Bluetooth, оценивает SNR речевого диапазона (отсеивает глухой/шуршащий звук кармана, сохраняя его как резерв) и сводит чистые дорожки через `ffmpeg loudnorm`.
+  - **Расшифровка и AI-пайплайн:** локальный `faster-whisper` (или внешний STT API) + LLM (OpenAI, DeepSeek, Gemini или любой OpenAI-совместимый API) для отсева шума, классификации, генерации заголовка, саммари и задач (`- [ ]`).
+  - **Веб-админка и экспорт в Obsidian:** встроенный веб-интерфейс (список записей, плеер, тексты, перезапуск обработки) и опциональный экспорт Markdown-заметок с YAML frontmatter.
+  - **Адаптеры для внешних устройств (`AudioSourceAdapter`):** модульная архитектура, готовая к подключению пинов вроде Plaud NotePin S и Anker Soundcore Work.
+
+### Режимы подключения в мобильном приложении
+
+Выбираются в разделе **Settings -> Connection Mode**:
+
+1. **Self-Hosted Server (Свой сервер):** подключение к вашему `backend/` по HTTPS (URL + Bearer-токен). Даёт полное сведение дуэт-дорожек, локальный Whisper, веб-админку и экспорт в Markdown/Obsidian.
+2. **BYOK (Свой API-ключ без сервера):** достаточно указать ключ OpenAI, Groq или Gemini и свой промпт — расшифровка и саммаризация работают прямо с телефона с сохранением в локальную БД (Room).
+3. **Universal Webhook:** отправка аудио и JSON-метаданных на любой внешний URL (n8n, Make, собственный скрипт).
+
+### Сборка APK через GitHub Actions
+
+Локальный Android SDK и Android Studio не требуются:
+
+1. При каждом `push` в `main` запускается `.github/workflows/android-ci.yml` на `ubuntu-latest`.
+2. Модули `:wear` и `:mobile` собираются в одном job с **единым ключом подписи** (обязательное требование Wearable DataLayer для связи часов и телефона).
+3. Готовые APK (`watch-ai-recorder-wear-debug.apk` и `watch-ai-recorder-mobile-debug.apk`) доступны во вкладке **Actions -> Artifacts** (или в **Releases** при пуше тега `v*`).
+
+### Быстрый старт
+
+1. **Сервер (опционально, для режима Self-Hosted):**
+   ```bash
+   cd backend
+   cp .env.example .env
+   # Заполните API_TOKEN, настройки Whisper/LLM и при необходимости OBSIDIAN_EXPORT_DIR
+   docker compose up -d --build
+   ```
+2. **Установка APK на телефон и часы:**
+   ```bash
+   adb install -r watch-ai-recorder-mobile-debug.apk
+   adb connect <WATCH_IP>:<PORT>
+   adb -s <WATCH_IP>:<PORT> install -r watch-ai-recorder-wear-debug.apk
+   ```
+3. **Настройка устройств:**
+   - **Часы:** *Настройки -> Дополнительные функции -> Настройка кнопок -> Верхняя кнопка -> Двойное нажатие* -> выберите **Watch AI Recorder** и выдайте доступ к микрофону.
+   - **Смартфон:** выдайте разрешения на микрофон, уведомления, *Поверх других окон* (`SYSTEM_ALERT_WINDOW`), отключите оптимизацию батареи и выберите режим подключения в настройках приложения.
