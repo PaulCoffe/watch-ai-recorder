@@ -1,0 +1,21 @@
+services:
+  watch-ai-backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: watch-ai-backend
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    volumes:
+      - ./data:/data
+      # Uncomment and set your Obsidian vault path if OBSIDIAN_EXPORT_ENABLED=true
+      # - /path/to/obsidian/vault:/vault
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s

@@ -1,0 +1,226 @@
+"""Pydantic request and response schemas aligned with docs/CONTRACTS.md."""
+
+import json
+from datetime import UTC, datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+from app.db.models import SessionRecord
+
+SourceType = Literal["watch_only", "duet", "phone_only", "plaud_notepin", "soundcore_work"]
+SessionStatus = Literal["queued", "processing", "completed", "filtered_noise", "failed"]
+CategoryType = Literal["note", "idea", "meeting", "noise", "other"]
+TrackType = Literal["mix", "watch", "phone"]
+
+
+def format_utc_iso(dt: datetime) -> str:
+    """Format a datetime as UTC ISO-8601 with trailing Z."""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    else:
+        dt = dt.astimezone(UTC)
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _safe_json_list(raw: str | None) -> list[Any]:
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, list) else []
+    except json.JSONDecodeError:
+        return []
+
+
+class HealthResponse(BaseModel):
+    status: str = "ok"
+    version: str
+    whisper_backend: str
+    llm_backend: str
+    obsidian_enabled: bool
+    auth_required: bool
+
+
+class MetadataPayload(BaseModel):
+    session_id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    started_at_ms: int = Field(ge=0)
+    stopped_at_ms: int | None = Field(default=None, ge=0)
+    source_type: SourceType
+    watch_sample_rate: int = 16000
+    phone_sample_rate: int | None = None
+    in_pocket: bool = False
+    is_flat_face_down: bool = False
+    lux: float | None = None
+    proximity_cm: float | None = None
+    accel_z: float | None = None
+    recording_mode: str | None = None
+    custom_prompt: str | None = None
+    device_info: dict[str, Any] | None = None
+
+
+class UploadResponse(BaseModel):
+    session_id: str
+    status: str
+    duplicate: bool
+    created_at: str
+
+
+class TaskItem(BaseModel):
+    text: str
+    done: bool = False
+
+
+class TelemetryInfo(BaseModel):
+    in_pocket: bool = False
+    is_flat_face_down: bool = False
+    lux: float | None = None
+    proximity_cm: float | None = None
+    accel_z: float | None = None
+
+
+class AudioInfo(BaseModel):
+    selected_track: str | None = None
+    sync_offset_ms: float | None = None
+    watch_snr_db: float | None = None
+    phone_snr_db: float | None = None
+    phone_discarded_reason: str | None = None
+    mix_url: str | None = None
+    watch_url: str | None = None
+    phone_url: str | None = None
+
+
+class SessionSummaryItem(BaseModel):
+    session_id: str
+    status: str
+    source_type: str
+    started_at_ms: int
+    stopped_at_ms: int | None = None
+    duration_sec: float | None = None
+    title: str | None = None
+    category: str | None = None
+    summary: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    selected_track: str | None = None
+    action_items_count: int = 0
+    obsidian_exported: bool = False
+    created_at: str
+    updated_at: str
+
+
+class SessionListResponse(BaseModel):
+    items: list[SessionSummaryItem]
+    total: int
+    limit: int
+    offset: int
+
+
+class SessionDetailResponse(BaseModel):
+    session_id: str
+    status: str
+    source_type: str
+    started_at_ms: int
+    stopped_at_ms: int | None = None
+    duration_sec: float | None = None
+    title: str | None = None
+    category: str | None = None
+    summary: str | None = None
+    key_decisions: list[str] = Field(default_factory=list)
+    action_items: list[TaskItem] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
+    transcript: str | None = None
+    language: str | None = None
+    telemetry: TelemetryInfo
+    audio: AudioInfo
+    obsidian_exported: bool = False
+    error_message: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class ReprocessRequest(BaseModel):
+    custom_prompt: str | None = None
+
+
+class ReprocessResponse(BaseModel):
+    session_id: str
+    status: str
+
+
+class TaskPatchRequest(BaseModel):
+    done: bool
+
+
+def record_to_summary(record: SessionRecord) -> SessionSummaryItem:
+    """Convert ORM SessionRecord to summary list item."""
+    tags = [str(t) for t in _safe_json_list(record.tags_json)]
+    action_items = _safe_json_list(record.action_items_json)
+    return SessionSummaryItem(
+        session_id=record.session_id,
+        status=record.status,
+        source_type=record.source_type,
+        started_at_ms=record.started_at_ms,
+        stopped_at_ms=record.stopped_at_ms,
+        duration_sec=record.duration_sec,
+        title=record.title,
+        category=record.category,
+        summary=record.summary,
+        tags=tags,
+        selected_track=record.selected_track,
+        action_items_count=len(action_items),
+        obsidian_exported=record.obsidian_exported,
+        created_at=format_utc_iso(record.created_at),
+        updated_at=format_utc_iso(record.updated_at),
+    )
+
+
+def record_to_detail(record: SessionRecord) -> SessionDetailResponse:
+    """Convert ORM SessionRecord to full detail schema."""
+    key_decisions = [str(d) for d in _safe_json_list(record.key_decisions_json)]
+    raw_items = _safe_json_list(record.action_items_json)
+    action_items = [
+        TaskItem(text=str(item.get("text", "")), done=bool(item.get("done", False)))
+        if isinstance(item, dict)
+        else TaskItem(text=str(item), done=False)
+        for item in raw_items
+    ]
+    tags = [str(t) for t in _safe_json_list(record.tags_json)]
+    base_audio = f"/api/v1/sessions/{record.session_id}/audio"
+
+    return SessionDetailResponse(
+        session_id=record.session_id,
+        status=record.status,
+        source_type=record.source_type,
+        started_at_ms=record.started_at_ms,
+        stopped_at_ms=record.stopped_at_ms,
+        duration_sec=record.duration_sec,
+        title=record.title,
+        category=record.category,
+        summary=record.summary,
+        key_decisions=key_decisions,
+        action_items=action_items,
+        tags=tags,
+        transcript=record.transcript,
+        language=record.language,
+        telemetry=TelemetryInfo(
+            in_pocket=record.in_pocket,
+            is_flat_face_down=record.is_flat_face_down,
+            lux=record.lux,
+            proximity_cm=record.proximity_cm,
+            accel_z=record.accel_z,
+        ),
+        audio=AudioInfo(
+            selected_track=record.selected_track,
+            sync_offset_ms=record.sync_offset_ms,
+            watch_snr_db=record.watch_snr_db,
+            phone_snr_db=record.phone_snr_db,
+            phone_discarded_reason=record.phone_discarded_reason,
+            mix_url=f"{base_audio}/mix" if record.mix_audio_path else None,
+            watch_url=f"{base_audio}/watch" if record.watch_audio_path else None,
+            phone_url=f"{base_audio}/phone" if record.phone_audio_path else None,
+        ),
+        obsidian_exported=record.obsidian_exported,
+        error_message=record.error_message,
+        created_at=format_utc_iso(record.created_at),
+        updated_at=format_utc_iso(record.updated_at),
+    )

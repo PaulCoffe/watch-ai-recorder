@@ -1,0 +1,512 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Watch AI Recorder · Admin</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --surface: #161b22;
+      --surface-2: #1f2630;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #58a6ff;
+      --green: #3fb950;
+      --yellow: #d29922;
+      --red: #f85149;
+      --purple: #a371f7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 20px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 1.05rem;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 10px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    input, select, textarea, button {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 11px;
+      font-size: 0.875rem;
+    }
+    button {
+      cursor: pointer;
+      font-weight: 600;
+    }
+    button:hover { border-color: var(--accent); }
+    button.primary {
+      background: #1f6feb;
+      border-color: #388bfd;
+      color: #fff;
+    }
+    button.primary:hover { background: #388bfd; }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 12px 20px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+    }
+    .toolbar input[type="search"] { flex: 1 1 240px; }
+    .layout {
+      display: grid;
+      grid-template-columns: 380px 1fr;
+      min-height: calc(100vh - 118px);
+    }
+    @media (max-width: 900px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+    .sidebar {
+      border-right: 1px solid var(--border);
+      overflow-y: auto;
+      max-height: calc(100vh - 118px);
+    }
+    .session-card {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border);
+      cursor: pointer;
+      transition: background 0.12s;
+    }
+    .session-card:hover { background: var(--surface); }
+    .session-card.active {
+      background: var(--surface-2);
+      border-left: 3px solid var(--accent);
+    }
+    .row-between {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .title { font-weight: 600; font-size: 0.95rem; margin: 4px 0; }
+    .muted { color: var(--muted); font-size: 0.8rem; }
+    .badge {
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+    .badge-completed { background: rgba(63,185,80,0.16); color: var(--green); }
+    .badge-queued, .badge-processing { background: rgba(210,153,34,0.16); color: var(--yellow); }
+    .badge-filtered_noise { background: rgba(139,148,158,0.18); color: var(--muted); }
+    .badge-failed { background: rgba(248,81,73,0.16); color: var(--red); }
+    .badge-source { background: rgba(88,166,255,0.15); color: var(--accent); }
+    .badge-category { background: rgba(163,113,247,0.16); color: var(--purple); }
+    .detail {
+      padding: 20px 24px;
+      overflow-y: auto;
+      max-height: calc(100vh - 118px);
+    }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      margin-bottom: 16px;
+    }
+    .panel h3 {
+      margin: 0 0 10px 0;
+      font-size: 0.9rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .track-tabs {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 10px;
+      flex-wrap: wrap;
+    }
+    .track-btn.active {
+      background: var(--accent);
+      color: #0d1117;
+      border-color: var(--accent);
+    }
+    audio { width: 100%; margin-top: 6px; }
+    .metrics-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .task-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 6px 0;
+    }
+    .task-item input[type="checkbox"] {
+      width: 16px;
+      height: 16px;
+      margin-top: 3px;
+      cursor: pointer;
+    }
+    .task-done { text-decoration: line-through; color: var(--muted); }
+    .transcript-box {
+      white-space: pre-wrap;
+      font-size: 0.9rem;
+      color: #c9d1d9;
+      background: var(--bg);
+      padding: 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      max-height: 320px;
+      overflow-y: auto;
+    }
+    .empty-state {
+      padding: 40px 20px;
+      text-align: center;
+      color: var(--muted);
+    }
+    .reprocess-row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .reprocess-row input { flex: 1 1 260px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>Watch AI Recorder</span>
+      <span class="pill">v{{ version }}</span>
+      <span class="pill">STT: {{ whisper_backend }}</span>
+      <span class="pill">LLM: {{ llm_backend }}</span>
+    </div>
+    <div class="controls">
+      {% if auth_required %}
+      <input id="apiTokenInput" type="password" placeholder="API Bearer Token" />
+      <button onclick="saveToken()">Unlock</button>
+      {% else %}
+      <span class="pill">Auth: Dev Bypass</span>
+      {% endif %}
+      <button onclick="loadSessions()">Refresh</button>
+    </div>
+  </header>
+
+  <div class="toolbar">
+    <input id="searchInput" type="search" placeholder="Search title, summary, transcript, tags..." onkeydown="if(event.key==='Enter')loadSessions()" />
+    <select id="statusFilter" onchange="loadSessions()">
+      <option value="">All Statuses</option>
+      <option value="completed">completed</option>
+      <option value="queued">queued</option>
+      <option value="processing">processing</option>
+      <option value="filtered_noise">filtered_noise</option>
+      <option value="failed">failed</option>
+    </select>
+    <select id="sourceFilter" onchange="loadSessions()">
+      <option value="">All Sources</option>
+      <option value="duet">duet</option>
+      <option value="watch_only">watch_only</option>
+      <option value="phone_only">phone_only</option>
+      <option value="plaud_notepin">plaud_notepin</option>
+      <option value="soundcore_work">soundcore_work</option>
+    </select>
+    <button class="primary" onclick="loadSessions()">Search</button>
+  </div>
+
+  <div class="layout">
+    <aside class="sidebar" id="sessionsList">
+      <div class="empty-state">Loading sessions...</div>
+    </aside>
+    <main class="detail" id="sessionDetail">
+      <div class="empty-state">Select a recording session to inspect audio, summary, tasks, and transcript.</div>
+    </main>
+  </div>
+
+  <script>
+    const TOKEN_STORAGE_KEY = "watch_ai_api_token";
+    let activeSessionId = null;
+    let activeTrack = "mix";
+
+    function getToken() {
+      return localStorage.getItem(TOKEN_STORAGE_KEY) || "";
+    }
+
+    function saveToken() {
+      const el = document.getElementById("apiTokenInput");
+      if (el) {
+        localStorage.setItem(TOKEN_STORAGE_KEY, el.value.trim());
+        loadSessions();
+      }
+    }
+
+    function apiHeaders(extra = {}) {
+      const headers = { ...extra };
+      const token = getToken();
+      if (token) headers["Authorization"] = `Bearer ${token}`;
+      return headers;
+    }
+
+    function audioUrlWithToken(url) {
+      if (!url) return "";
+      const token = getToken();
+      return token ? `${url}?token=${encodeURIComponent(token)}` : url;
+    }
+
+    function escapeHtml(text) {
+      const div = document.createElement("div");
+      div.textContent = text ?? "";
+      return div.innerHTML;
+    }
+
+    function formatDate(ms) {
+      if (!ms) return "";
+      return new Date(ms).toLocaleString();
+    }
+
+    async function loadSessions() {
+      const q = document.getElementById("searchInput").value.trim();
+      const status = document.getElementById("statusFilter").value;
+      const source = document.getElementById("sourceFilter").value;
+      const params = new URLSearchParams();
+      if (q) params.set("q", q);
+      if (status) params.set("status", status);
+      if (source) params.set("source_type", source);
+
+      const listEl = document.getElementById("sessionsList");
+      try {
+        const resp = await fetch(`/api/v1/sessions?${params.toString()}`, { headers: apiHeaders() });
+        if (resp.status === 401) {
+          listEl.innerHTML = `<div class="empty-state">Unauthorized. Enter your API Bearer Token above and click Unlock.</div>`;
+          return;
+        }
+        const data = await resp.json();
+        if (!data.items || data.items.length === 0) {
+          listEl.innerHTML = `<div class="empty-state">No recording sessions found.</div>`;
+          return;
+        }
+
+        listEl.innerHTML = data.items.map(s => `
+          <div class="session-card ${s.session_id === activeSessionId ? 'active' : ''}" onclick="selectSession('${escapeHtml(s.session_id)}')">
+            <div class="row-between">
+              <span class="badge badge-${escapeHtml(s.status)}">${escapeHtml(s.status)}</span>
+              <span class="badge badge-source">${escapeHtml(s.source_type)}</span>
+            </div>
+            <div class="title">${escapeHtml(s.title || s.session_id)}</div>
+            <div class="muted">${escapeHtml(formatDate(s.started_at_ms))}${s.duration_sec != null ? ` · ${s.duration_sec.toFixed(1)}s` : ''}</div>
+            ${s.summary ? `<div class="muted" style="margin-top:4px;">${escapeHtml(s.summary.slice(0, 110))}${s.summary.length > 110 ? '...' : ''}</div>` : ''}
+          </div>
+        `).join("");
+
+        if (!activeSessionId && data.items.length > 0) {
+          selectSession(data.items[0].session_id);
+        }
+      } catch (err) {
+        listEl.innerHTML = `<div class="empty-state">Failed to load sessions: ${escapeHtml(err.message)}</div>`;
+      }
+    }
+
+    async function selectSession(sessionId) {
+      activeSessionId = sessionId;
+      document.querySelectorAll(".session-card").forEach(el => el.classList.remove("active"));
+      const detailEl = document.getElementById("sessionDetail");
+      detailEl.innerHTML = `<div class="empty-state">Loading session ${escapeHtml(sessionId)}...</div>`;
+
+      try {
+        const resp = await fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}`, { headers: apiHeaders() });
+        if (!resp.ok) {
+          detailEl.innerHTML = `<div class="empty-state">Error loading session (${resp.status}).</div>`;
+          return;
+        }
+        const s = await resp.json();
+        renderDetail(s);
+        loadSessionsHighlightOnly();
+      } catch (err) {
+        detailEl.innerHTML = `<div class="empty-state">Error: ${escapeHtml(err.message)}</div>`;
+      }
+    }
+
+    function loadSessionsHighlightOnly() {
+      document.querySelectorAll(".session-card").forEach(el => {
+        if (el.getAttribute("onclick")?.includes(`'${activeSessionId}'`)) {
+          el.classList.add("active");
+        }
+      });
+    }
+
+    function renderDetail(s) {
+      const tracks = [
+        { key: "mix", label: "Mix", url: s.audio?.mix_url },
+        { key: "watch", label: "Watch", url: s.audio?.watch_url },
+        { key: "phone", label: "Phone", url: s.audio?.phone_url },
+      ].filter(t => Boolean(t.url));
+
+      if (!tracks.some(t => t.key === activeTrack)) {
+        activeTrack = tracks[0]?.key || "mix";
+      }
+      const currentTrackObj = tracks.find(t => t.key === activeTrack) || tracks[0];
+
+      const decisionsHtml = (s.key_decisions || []).length
+        ? `<ul>${s.key_decisions.map(d => `<li>${escapeHtml(d)}</li>`).join("")}</ul>`
+        : `<div class="muted">No key decisions extracted.</div>`;
+
+      const tasksHtml = (s.action_items || []).length
+        ? s.action_items.map((t, idx) => `
+            <label class="task-item">
+              <input type="checkbox" ${t.done ? "checked" : ""} onchange="toggleTask('${escapeHtml(s.session_id)}', ${idx}, this.checked)" />
+              <span class="${t.done ? "task-done" : ""}">${escapeHtml(t.text)}</span>
+            </label>
+          `).join("")
+        : `<div class="muted">No action items extracted.</div>`;
+
+      const detailEl = document.getElementById("sessionDetail");
+      detailEl.innerHTML = `
+        <div class="panel">
+          <div class="row-between" style="flex-wrap: wrap;">
+            <div>
+              <h2 style="margin:0 0 6px 0;">${escapeHtml(s.title || "Untitled Recording")}</h2>
+              <div class="muted">${escapeHtml(formatDate(s.started_at_ms))} · ID: <code>${escapeHtml(s.session_id)}</code></div>
+            </div>
+            <div class="controls">
+              <span class="badge badge-${escapeHtml(s.status)}">${escapeHtml(s.status)}</span>
+              ${s.category ? `<span class="badge badge-category">${escapeHtml(s.category)}</span>` : ""}
+              <span class="badge badge-source">${escapeHtml(s.source_type)}</span>
+            </div>
+          </div>
+          ${s.error_message ? `<div style="color:var(--red);margin-top:8px;">Error: ${escapeHtml(s.error_message)}</div>` : ""}
+          <div class="metrics-grid">
+            <span class="pill">Selected: ${escapeHtml(s.audio?.selected_track || "—")}</span>
+            <span class="pill">Watch SNR: ${s.audio?.watch_snr_db != null ? s.audio.watch_snr_db + " dB" : "—"}</span>
+            <span class="pill">Phone SNR: ${s.audio?.phone_snr_db != null ? s.audio.phone_snr_db + " dB" : "—"}</span>
+            <span class="pill">Sync Offset: ${s.audio?.sync_offset_ms != null ? s.audio.sync_offset_ms + " ms" : "—"}</span>
+            <span class="pill">In Pocket: ${s.telemetry?.in_pocket ? "Yes" : "No"}</span>
+            <span class="pill">Face Down: ${s.telemetry?.is_flat_face_down ? "Yes" : "No"}</span>
+            ${s.audio?.phone_discarded_reason ? `<span class="pill">Phone Discarded: ${escapeHtml(s.audio.phone_discarded_reason)}</span>` : ""}
+            <span class="pill">Obsidian: ${s.obsidian_exported ? "Exported" : "No"}</span>
+          </div>
+        </div>
+
+        <div class="panel">
+          <h3>Audio Player</h3>
+          ${tracks.length ? `
+            <div class="track-tabs">
+              ${tracks.map(t => `
+                <button class="track-btn ${t.key === activeTrack ? 'active' : ''}" onclick="switchTrack('${t.key}', '${escapeHtml(t.url)}')">${t.label}</button>
+              `).join("")}
+            </div>
+            <audio id="audioPlayer" controls preload="metadata" src="${escapeHtml(audioUrlWithToken(currentTrackObj?.url))}"></audio>
+          ` : `<div class="muted">No audio files ready yet.</div>`}
+        </div>
+
+        <div class="panel">
+          <h3>Summary</h3>
+          <div>${escapeHtml(s.summary || "No summary generated yet.")}</div>
+          <div class="metrics-grid" style="margin-top:10px;">
+            ${(s.tags || []).map(tag => `<span class="pill">#${escapeHtml(tag)}</span>`).join("")}
+          </div>
+        </div>
+
+        <div class="panel">
+          <h3>Key Decisions</h3>
+          ${decisionsHtml}
+        </div>
+
+        <div class="panel">
+          <h3>Action Items</h3>
+          ${tasksHtml}
+        </div>
+
+        <div class="panel">
+          <h3>Transcript ${s.language ? `(${escapeHtml(s.language)})` : ""}</h3>
+          <div class="transcript-box">${escapeHtml(s.transcript || "No transcript available.")}</div>
+        </div>
+
+        <div class="panel">
+          <h3>Reprocess Session</h3>
+          <div class="reprocess-row">
+            <input id="reprocessPrompt" type="text" placeholder="Optional custom prompt override..." />
+            <button class="primary" onclick="reprocessSession('${escapeHtml(s.session_id)}')">Reprocess</button>
+          </div>
+        </div>
+      `;
+    }
+
+    function switchTrack(trackKey, rawUrl) {
+      activeTrack = trackKey;
+      const player = document.getElementById("audioPlayer");
+      if (player) {
+        const wasPlaying = !player.paused;
+        player.src = audioUrlWithToken(rawUrl);
+        if (wasPlaying) player.play();
+      }
+      document.querySelectorAll(".track-btn").forEach(btn => {
+        btn.classList.toggle("active", btn.textContent.toLowerCase() === trackKey);
+      });
+    }
+
+    async function toggleTask(sessionId, index, done) {
+      await fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/tasks/${index}`, {
+        method: "PATCH",
+        headers: apiHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ done }),
+      });
+      selectSession(sessionId);
+    }
+
+    async function reprocessSession(sessionId) {
+      const promptInput = document.getElementById("reprocessPrompt");
+      const customPrompt = promptInput ? promptInput.value.trim() : "";
+      const body = customPrompt ? { custom_prompt: customPrompt } : {};
+      const resp = await fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/reprocess`, {
+        method: "POST",
+        headers: apiHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify(body),
+      });
+      if (resp.ok) {
+        setTimeout(() => selectSession(sessionId), 400);
+        setTimeout(() => loadSessions(), 400);
+      }
+    }
+
+    const tokenInput = document.getElementById("apiTokenInput");
+    if (tokenInput) tokenInput.value = getToken();
+    loadSessions();
+  </script>
+</body>
+</html>

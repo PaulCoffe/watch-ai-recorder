@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Watch AI Recorder</string>
+    <string name="recording_notification_channel_name">Active Microphone Recording</string>
+    <string name="recording_notification_channel_desc">Shown while phone companion microphone is recording a duet or solo voice session.</string>
+</resources>
