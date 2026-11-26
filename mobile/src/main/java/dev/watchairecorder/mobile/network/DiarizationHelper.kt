@@ -2,6 +2,7 @@ package dev.watchairecorder.mobile.network
 
 import java.util.Locale
 import kotlin.math.max
+import kotlin.math.round
 
 data class RenamedDiarizationResult(
     val utterances: List<TranscriptUtteranceDto>,
@@ -26,7 +27,7 @@ object DiarizationHelper {
             SpeakerInfoDto(
                 speakerId = speakerId,
                 displayName = info.first ?: "Speaker ${index + 1}",
-                talkTimeSec = (info.second * 10.0).toLong() / 10.0,
+                talkTimeSec = round(info.second * 10.0) / 10.0,
             )
         }
     }
