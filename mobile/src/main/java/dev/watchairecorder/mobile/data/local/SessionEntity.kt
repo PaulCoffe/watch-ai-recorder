@@ -43,6 +43,7 @@ data class SessionEntity(
     val remoteAudioMixUrl: String? = null,
     val remoteAudioWatchUrl: String? = null,
     val remoteAudioPhoneUrl: String? = null,
+    val keepAudio: Boolean = false,
     val errorMessage: String? = null,
     val createdAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = System.currentTimeMillis(),

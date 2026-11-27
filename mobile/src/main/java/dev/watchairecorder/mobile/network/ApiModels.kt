@@ -119,6 +119,7 @@ data class RemoteSessionSummary(
     @SerialName("speakers_count") val speakersCount: Int = 0,
     @SerialName("action_items_count") val actionItemsCount: Int = 0,
     @SerialName("obsidian_exported") val obsidianExported: Boolean = false,
+    @SerialName("keep_audio") val keepAudio: Boolean = false,
 )
 
 @Serializable
@@ -150,7 +151,13 @@ data class RemoteSessionDetail(
     @SerialName("telemetry") val telemetry: RemoteTelemetry? = null,
     @SerialName("audio") val audio: RemoteAudioInfo? = null,
     @SerialName("obsidian_exported") val obsidianExported: Boolean = false,
+    @SerialName("keep_audio") val keepAudio: Boolean = false,
     @SerialName("error_message") val errorMessage: String? = null,
+)
+
+@Serializable
+data class KeepAudioPatchRequest(
+    @SerialName("keep_audio") val keepAudio: Boolean,
 )
 
 @Serializable

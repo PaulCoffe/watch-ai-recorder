@@ -141,6 +141,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val local = dao.getSession(item.sessionId)
                         val needsDetail = local == null ||
                             local.status != item.status ||
+                            local.keepAudio != item.keepAudio ||
                             (item.status == "completed" && local.transcript == null)
                         if (needsDetail) {
                             runCatching {
@@ -192,7 +193,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                         val existing = dao.getSession(sessionId)
                         if (existing != null) {
-                            dao.upsertSession(existing.copy(status = "queued", updatedAtMs = System.currentTimeMillis()))
+                            dao.upsertSession(
+                                existing.copy(
+                                    status = "queued",
+                                    errorMessage = null,
+                                    updatedAtMs = System.currentTimeMillis(),
+                                ),
+                            )
                         }
                     }.onFailure { err ->
                         _statusBanner.value = "Ошибка повторной обработки: ${err.message}"
@@ -206,7 +213,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun retryUpload(sessionId: String) {
-        UploadWorker.enqueue(app, sessionId)
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = dao.getSession(sessionId)
+            val hasWatchLocal = existing?.watchAudioPath?.let(::File)?.exists() == true
+            val hasPhoneLocal = existing?.phoneAudioPath?.let(::File)?.exists() == true
+            val hasAnyRemote = existing != null && (
+                existing.syncStatus == "synced" ||
+                    existing.remoteAudioWatchUrl != null ||
+                    existing.remoteAudioPhoneUrl != null ||
+                    existing.remoteAudioMixUrl != null
+                )
+            val cfg = app.settingsRepository.settings.first()
+            if (!hasWatchLocal && !hasPhoneLocal && hasAnyRemote &&
+                cfg.connectionMode == ConnectionMode.SELF_HOSTED && cfg.isConfigured()
+            ) {
+                reprocessSession(sessionId)
+            } else {
+                UploadWorker.enqueue(app, sessionId)
+            }
+        }
+    }
+
+    fun toggleKeepAudio(sessionId: String, keepAudio: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = dao.getSession(sessionId) ?: return@launch
+            dao.upsertSession(
+                existing.copy(
+                    keepAudio = keepAudio,
+                    updatedAtMs = System.currentTimeMillis(),
+                ),
+            )
+            val cfg = app.settingsRepository.settings.first()
+            if (cfg.connectionMode == ConnectionMode.SELF_HOSTED && cfg.isConfigured()) {
+                runCatching {
+                    val updated = app.selfHostedClient.setKeepAudio(
+                        serverUrl = cfg.normalizedServerUrl(),
+                        bearerToken = cfg.bearerToken,
+                        sessionId = sessionId,
+                        keepAudio = keepAudio,
+                    )
+                    app.selfHostedClient.persistDetail(updated, dao)
+                }.onFailure { err ->
+                    dao.upsertSession(
+                        existing.copy(
+                            keepAudio = !keepAudio,
+                            updatedAtMs = System.currentTimeMillis(),
+                        ),
+                    )
+                    _statusBanner.value = "Не удалось изменить защиту аудио: ${err.message}"
+                }
+            }
+        }
     }
 
     fun toggleTaskDone(sessionId: String, task: TaskEntity) {

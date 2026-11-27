@@ -309,12 +309,16 @@ class AudioMixer:
         )
 
     async def _render_single(self, src_path: Path, dst_path: Path, sample_rate: int) -> None:
+        norm_fmt = (
+            f"aresample={sample_rate},"
+            f"aformat=sample_rates={sample_rate}:channel_layouts=mono"
+        )
         await _run_ffmpeg(
             [
                 "-i",
                 str(src_path),
                 "-af",
-                "loudnorm=I=-16:TP=-1.5:LRA=11",
+                f"{norm_fmt},loudnorm=I=-16:TP=-1.5:LRA=11,{norm_fmt}",
                 "-ac",
                 "1",
                 "-ar",
@@ -334,18 +338,20 @@ class AudioMixer:
         dst_path: Path,
         sync_offset_ms: float,
     ) -> None:
+        norm_fmt = "aresample=48000,aformat=sample_rates=48000:channel_layouts=mono"
+        loudnorm = "loudnorm=I=-16:TP=-1.5:LRA=11"
         delay_ms = int(round(abs(sync_offset_ms)))
         if sync_offset_ms > 5.0 and delay_ms > 0:
             # Phone lagged behind watch: delay watch so events align.
-            w_chain = f"[0:a]adelay={delay_ms}|{delay_ms},loudnorm=I=-16:TP=-1.5:LRA=11[w]"
-            p_chain = "[1:a]loudnorm=I=-16:TP=-1.5:LRA=11[p]"
+            w_chain = f"[0:a]{norm_fmt},adelay={delay_ms}:all=1,{loudnorm},{norm_fmt}[w]"
+            p_chain = f"[1:a]{norm_fmt},{loudnorm},{norm_fmt}[p]"
         elif sync_offset_ms < -5.0 and delay_ms > 0:
             # Watch lagged behind phone: delay phone so events align.
-            w_chain = "[0:a]loudnorm=I=-16:TP=-1.5:LRA=11[w]"
-            p_chain = f"[1:a]adelay={delay_ms}|{delay_ms},loudnorm=I=-16:TP=-1.5:LRA=11[p]"
+            w_chain = f"[0:a]{norm_fmt},{loudnorm},{norm_fmt}[w]"
+            p_chain = f"[1:a]{norm_fmt},adelay={delay_ms}:all=1,{loudnorm},{norm_fmt}[p]"
         else:
-            w_chain = "[0:a]loudnorm=I=-16:TP=-1.5:LRA=11[w]"
-            p_chain = "[1:a]loudnorm=I=-16:TP=-1.5:LRA=11[p]"
+            w_chain = f"[0:a]{norm_fmt},{loudnorm},{norm_fmt}[w]"
+            p_chain = f"[1:a]{norm_fmt},{loudnorm},{norm_fmt}[p]"
 
         filter_complex = (
             f"{w_chain};{p_chain};"

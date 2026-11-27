@@ -210,6 +210,8 @@ def test_upload_idempotency_diarization_and_speaker_rename(
         ui_resp = client.get("/")
         assert ui_resp.status_code == 200
         assert "Watch AI Recorder" in ui_resp.text
+        assert 'lang="ru"' in ui_resp.text
+        assert "Панель управления" in ui_resp.text
 
 
 def test_patch_task_status_and_bounds(tmp_path: Path) -> None:

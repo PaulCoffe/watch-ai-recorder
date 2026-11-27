@@ -461,6 +461,7 @@
             <div class="row-between">
               <span class="badge badge-${escapeHtml(s.status)}">${escapeHtml(labelStatus(s.status))}</span>
               <div class="controls">
+                ${s.keep_audio ? `<span class="pill" title="Аудио закреплено">🔒 Сохранено</span>` : ''}
                 ${s.speakers_count > 0 ? `<span class="pill">${s.speakers_count} спик.</span>` : ''}
                 <span class="badge badge-source">${escapeHtml(labelSource(s.source_type))}</span>
               </div>
@@ -615,6 +616,9 @@
               <div class="muted">${escapeHtml(formatDate(s.started_at_ms))} · ID: <code>${escapeHtml(s.session_id)}</code></div>
             </div>
             <div class="controls">
+              <button class="icon-btn ${s.keep_audio ? 'primary' : ''}" onclick="toggleKeepAudio('${escapeHtml(s.session_id)}', ${!s.keep_audio})">
+                ${s.keep_audio ? '🔒 Не удалять аудио' : '🔓 Удаление через 24ч'}
+              </button>
               <span class="badge badge-${escapeHtml(s.status)}">${escapeHtml(labelStatus(s.status))}</span>
               ${s.category ? `<span class="badge badge-category">${escapeHtml(labelCategory(s.category))}</span>` : ""}
               <span class="badge badge-source">${escapeHtml(labelSource(s.source_type))}</span>
@@ -693,6 +697,22 @@
       document.querySelectorAll(".track-btn").forEach(btn => {
         btn.classList.toggle("active", btn.dataset.track === trackKey);
       });
+    }
+
+    async function toggleKeepAudio(sessionId, keepAudio) {
+      const resp = await fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/pin`, {
+        method: "PATCH",
+        headers: apiHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ keep_audio: keepAudio }),
+      });
+      if (resp.ok) {
+        const updated = await resp.json();
+        activeSessionData = updated;
+        renderDetail(updated);
+        loadSessions();
+      } else {
+        alert("Не удалось изменить политику хранения аудио.");
+      }
     }
 
     async function toggleTask(sessionId, index, done) {

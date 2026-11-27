@@ -65,6 +65,7 @@ async def cleanup_expired_audio(
     async with session_factory() as db:
         stmt = select(SessionRecord).where(
             SessionRecord.status.in_(_TERMINAL_CLEANUP_STATUSES),
+            SessionRecord.keep_audio.is_(False),
             or_(
                 SessionRecord.watch_audio_path.is_not(None),
                 SessionRecord.phone_audio_path.is_not(None),
@@ -74,6 +75,8 @@ async def cleanup_expired_audio(
         records = (await db.scalars(stmt)).all()
 
         for record in records:
+            if record.keep_audio:
+                continue
             updated_utc = _as_utc(record.updated_at)
             if retention_hours == 0 or updated_utc <= cutoff:
                 _delete_session_audio_files(record, recordings_dir)

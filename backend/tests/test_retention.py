@@ -181,3 +181,85 @@ def test_age_based_audio_retention_and_keep_forever(tmp_path: Path) -> None:
                 assert fresh_rec.watch_audio_path == str(fresh_watch)
 
         asyncio.run(_verify_db())
+
+
+def test_pin_keep_audio_endpoint_and_retention_skip(
+    tmp_path: Path,
+    sample_wav_bytes: bytes,
+) -> None:
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        whisper_backend="mock",
+        diarization_backend="mock",
+        llm_backend="disabled",
+        audio_retention_hours=24,
+    )
+    app = create_app(settings)
+    session_id = "55555555-5555-4555-8555-555555555555"
+
+    with TestClient(app) as client:
+        meta = {
+            "session_id": session_id,
+            "started_at_ms": 1764192000000,
+            "stopped_at_ms": 1764192001500,
+            "source_type": "watch_only",
+            "in_pocket": False,
+            "is_flat_face_down": False,
+        }
+        up = client.post(
+            "/api/v1/recordings/upload",
+            data={"metadata_json": json.dumps(meta)},
+            files={"watch_audio": ("watch.wav", sample_wav_bytes, "audio/wav")},
+        )
+        assert up.status_code == 202
+
+        # Unknown session -> 404
+        assert (
+            client.patch(
+                "/api/v1/sessions/unknown-session/pin",
+                json={"keep_audio": True},
+            ).status_code
+            == 404
+        )
+
+        # Pin session audio
+        pin_resp = client.patch(
+            f"/api/v1/sessions/{session_id}/pin",
+            json={"keep_audio": True},
+        )
+        assert pin_resp.status_code == 200
+        assert pin_resp.json()["keep_audio"] is True
+
+        listing = client.get("/api/v1/sessions")
+        assert listing.status_code == 200
+        assert listing.json()["items"][0]["keep_audio"] is True
+
+        # Even with retention_hours=0 or far future timestamp, pinned session audio survives!
+        purged = asyncio.run(
+            cleanup_expired_audio(
+                app.state.session_factory,
+                settings.recordings_dir,
+                retention_hours=0,
+                now=datetime.now(UTC) + timedelta(days=30),
+            )
+        )
+        assert purged == 0
+        assert client.get(f"/api/v1/sessions/{session_id}/audio/mix").status_code == 200
+
+        # Unpin -> retention now deletes it
+        unpin_resp = client.patch(
+            f"/api/v1/sessions/{session_id}/pin",
+            json={"keep_audio": False},
+        )
+        assert unpin_resp.status_code == 200
+        assert unpin_resp.json()["keep_audio"] is False
+
+        purged_after_unpin = asyncio.run(
+            cleanup_expired_audio(
+                app.state.session_factory,
+                settings.recordings_dir,
+                retention_hours=0,
+            )
+        )
+        assert purged_after_unpin == 1
+        assert client.get(f"/api/v1/sessions/{session_id}/audio/mix").status_code == 404

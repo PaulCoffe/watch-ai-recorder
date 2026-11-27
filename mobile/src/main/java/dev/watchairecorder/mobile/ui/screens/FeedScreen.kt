@@ -392,6 +392,9 @@ private fun SessionCard(
                 if (session.inPocket) {
                     BadgeChip(text = "В кармане")
                 }
+                if (session.keepAudio) {
+                    BadgeChip(text = "Сохранено", isPrimary = true)
+                }
                 if (session.speakersCount > 0) {
                     BadgeChip(text = formatSpeakersCount(session.speakersCount))
                 }

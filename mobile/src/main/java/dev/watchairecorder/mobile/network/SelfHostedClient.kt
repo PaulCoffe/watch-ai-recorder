@@ -177,6 +177,24 @@ class SelfHostedClient(private val client: OkHttpClient) {
         }
     }
 
+    suspend fun setKeepAudio(
+        serverUrl: String,
+        bearerToken: String,
+        sessionId: String,
+        keepAudio: Boolean,
+    ): RemoteSessionDetail = withContext(Dispatchers.IO) {
+        val base = serverUrl.trim().trimEnd('/')
+        val payload = ApiJson.encodeToString(KeepAudioPatchRequest(keepAudio = keepAudio))
+        val request = Request.Builder()
+            .url("$base/api/v1/sessions/$sessionId/pin")
+            .applyAuth(bearerToken)
+            .patch(payload.toRequestBody("application/json".toMediaType()))
+            .build()
+        executeJson(request) { body ->
+            ApiJson.decodeFromString(RemoteSessionDetail.serializer(), body)
+        }
+    }
+
     suspend fun syncSessionDetailToRoom(
         serverUrl: String,
         bearerToken: String,
@@ -226,6 +244,7 @@ class SelfHostedClient(private val client: OkHttpClient) {
                 remoteAudioMixUrl = detail.audio?.mixUrl,
                 remoteAudioWatchUrl = detail.audio?.watchUrl,
                 remoteAudioPhoneUrl = detail.audio?.phoneUrl,
+                keepAudio = detail.keepAudio,
                 errorMessage = detail.errorMessage,
                 updatedAtMs = now,
             ),

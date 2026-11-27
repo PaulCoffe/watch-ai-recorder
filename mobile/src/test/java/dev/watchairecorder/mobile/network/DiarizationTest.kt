@@ -48,6 +48,28 @@ class DiarizationTest {
         assertFalse(detail.utterances[0].isOverlap)
         assertTrue(detail.utterances[1].isOverlap)
         assertEquals("Alice", detail.speakers[0].displayName)
+        assertFalse(detail.keepAudio)
+    }
+
+    @Test
+    fun `keepAudio patch request and pinned session deserialize cleanly`() {
+        val patchJson = ApiJson.encodeToString(
+            KeepAudioPatchRequest.serializer(),
+            KeepAudioPatchRequest(keepAudio = true),
+        )
+        assertTrue(patchJson.contains("\"keep_audio\":true"))
+
+        val summaryJson = """
+            {
+              "session_id": "550e8400-e29b-41d4-a716-446655440000",
+              "status": "completed",
+              "source_type": "duet",
+              "started_at_ms": 1764192000000,
+              "keep_audio": true
+            }
+        """.trimIndent()
+        val summary = ApiJson.decodeFromString(RemoteSessionSummary.serializer(), summaryJson)
+        assertTrue(summary.keepAudio)
     }
 
     @Test

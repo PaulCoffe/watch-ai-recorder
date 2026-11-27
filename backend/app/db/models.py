@@ -60,6 +60,7 @@ class SessionRecord(Base):
 
     obsidian_exported: Mapped[bool] = mapped_column(Boolean, default=False)
     obsidian_file_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    keep_audio: Mapped[bool] = mapped_column(Boolean, default=False)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)

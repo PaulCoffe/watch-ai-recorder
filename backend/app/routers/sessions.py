@@ -14,6 +14,7 @@ from app.config import Settings, get_settings
 from app.db.database import get_db_session
 from app.db.models import SessionRecord, utc_now
 from app.db.schemas import (
+    KeepAudioPatchRequest,
     ReprocessRequest,
     ReprocessResponse,
     SessionDetailResponse,
@@ -291,3 +292,27 @@ async def rename_session_speaker(
 
     await db.commit()
     return detail
+
+
+@router.patch(
+    "/{session_id}/pin",
+    response_model=SessionDetailResponse,
+    dependencies=[Depends(verify_bearer_token)],
+)
+async def set_keep_audio(
+    session_id: str,
+    payload: KeepAudioPatchRequest,
+    db: AsyncSession = Depends(get_db_session),
+) -> SessionDetailResponse:
+    """Pin or unpin session audio so retention cleanup skips or includes it."""
+    record = await db.scalar(
+        select(SessionRecord).where(SessionRecord.session_id == session_id)
+    )
+    if record is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+
+    record.keep_audio = payload.keep_audio
+    record.updated_at = utc_now()
+    await db.commit()
+    await db.refresh(record)
+    return record_to_detail(record)

@@ -18,6 +18,7 @@ _MIGRATION_COLUMNS: dict[str, str] = {
     "utterances_json": "TEXT NOT NULL DEFAULT '[]'",
     "speakers_json": "TEXT NOT NULL DEFAULT '[]'",
     "speakers_count": "INTEGER NOT NULL DEFAULT 0",
+    "keep_audio": "BOOLEAN NOT NULL DEFAULT 0",
 }
 
 

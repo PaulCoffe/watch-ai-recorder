@@ -134,6 +134,7 @@ class SessionSummaryItem(BaseModel):
     speakers_count: int = 0
     action_items_count: int = 0
     obsidian_exported: bool = False
+    keep_audio: bool = False
     created_at: str
     updated_at: str
 
@@ -165,6 +166,7 @@ class SessionDetailResponse(BaseModel):
     telemetry: TelemetryInfo
     audio: AudioInfo
     obsidian_exported: bool = False
+    keep_audio: bool = False
     error_message: str | None = None
     created_at: str
     updated_at: str
@@ -181,6 +183,10 @@ class ReprocessResponse(BaseModel):
 
 class TaskPatchRequest(BaseModel):
     done: bool
+
+
+class KeepAudioPatchRequest(BaseModel):
+    keep_audio: bool
 
 
 def record_to_summary(record: SessionRecord) -> SessionSummaryItem:
@@ -202,6 +208,7 @@ def record_to_summary(record: SessionRecord) -> SessionSummaryItem:
         speakers_count=record.speakers_count or 0,
         action_items_count=len(action_items),
         obsidian_exported=record.obsidian_exported,
+        keep_audio=bool(record.keep_audio),
         created_at=format_utc_iso(record.created_at),
         updated_at=format_utc_iso(record.updated_at),
     )
@@ -267,6 +274,7 @@ def record_to_detail(record: SessionRecord) -> SessionDetailResponse:
             phone_url=f"{base_audio}/phone" if record.phone_audio_path else None,
         ),
         obsidian_exported=record.obsidian_exported,
+        keep_audio=bool(record.keep_audio),
         error_message=record.error_message,
         created_at=format_utc_iso(record.created_at),
         updated_at=format_utc_iso(record.updated_at),

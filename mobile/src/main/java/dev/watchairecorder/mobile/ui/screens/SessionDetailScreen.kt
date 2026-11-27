@@ -26,6 +26,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -214,6 +216,38 @@ fun SessionDetailScreen(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+
+            if (settings.connectionMode == ConnectionMode.SELF_HOSTED && session.syncStatus == "synced") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Start,
+                ) {
+                    FilterChip(
+                        selected = session.keepAudio,
+                        onClick = { viewModel.toggleKeepAudio(session.sessionId, !session.keepAudio) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (session.keepAudio) {
+                                    Icons.Default.Lock
+                                } else {
+                                    Icons.Default.LockOpen
+                                },
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = if (session.keepAudio) {
+                                    "Не удалять аудио"
+                                } else {
+                                    "Автоудаление"
+                                },
+                            )
+                        },
+                    )
+                }
             }
 
             if (session.syncStatus == "failed" || !session.errorMessage.isNullOrBlank()) {
