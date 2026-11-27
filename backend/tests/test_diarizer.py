@@ -95,3 +95,19 @@ def test_auto_diarizer_falls_back_to_acoustic_without_hf_token(tmp_path: Path) -
         Settings(data_dir=tmp_path, diarization_backend="auto", hf_token="")
     )
     assert isinstance(diarizer, AcousticDiarizer)
+
+
+def test_acoustic_diarizer_keeps_single_speaker_across_mic_tilt() -> None:
+    from scipy import signal
+
+    sr = 16000
+    pause = np.zeros(int(0.45 * sr), dtype=np.float32)
+    base_turn = _synth_voice(1.5, (150.0, 560.0, 1350.0), sr)
+    # Simulate watch-vs-phone mic EQ tilt with a mild first-order high-shelf/pre-emphasis
+    sos = signal.butter(1, 1000.0 / (0.5 * sr), btype="lowpass", output="sos")
+    tilted_turn = signal.sosfiltfilt(sos, base_turn.astype(np.float64)).astype(np.float32) * 1.15
+
+    pcm = np.concatenate([base_turn, pause, tilted_turn])
+    res = diarize_pcm_acoustic(pcm, sample_rate=sr)
+    assert len(res.speakers) == 1
+    assert res.speakers == ["SPEAKER_00"]

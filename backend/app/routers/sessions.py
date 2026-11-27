@@ -2,6 +2,7 @@
 
 import json
 import mimetypes
+import shutil
 from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
@@ -316,3 +317,33 @@ async def set_keep_audio(
     await db.commit()
     await db.refresh(record)
     return record_to_detail(record)
+
+
+@router.delete(
+    "/{session_id}",
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(verify_bearer_token)],
+)
+async def delete_session(
+    session_id: str,
+    db: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, object]:
+    """Delete a recording session from SQLite and remove its audio directory from disk."""
+    record = await db.scalar(
+        select(SessionRecord).where(SessionRecord.session_id == session_id)
+    )
+    if record is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+
+    for raw_path in (record.watch_audio_path, record.phone_audio_path, record.mix_audio_path):
+        if raw_path:
+            Path(raw_path).unlink(missing_ok=True)
+
+    session_dir = settings.recordings_dir / session_id
+    if session_dir.exists() and session_dir.is_dir():
+        shutil.rmtree(session_dir, ignore_errors=True)
+
+    await db.delete(record)
+    await db.commit()
+    return {"deleted": True, "session_id": session_id}

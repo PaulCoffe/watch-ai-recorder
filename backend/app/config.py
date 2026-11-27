@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     whisper_device: str = "cpu"
     whisper_compute_type: str = "int8"
     whisper_language: str = ""
+    whisper_initial_prompt: str = ""
 
     stt_api_base_url: str = ""
     stt_api_key: str = ""
@@ -55,7 +56,7 @@ class Settings(BaseSettings):
     llm_system_prompt: str = ""
 
     min_phone_snr_db: float = 6.0
-    sync_max_lag_sec: float = 5.0
+    sync_max_lag_sec: float = 10.0
     audio_retention_hours: int = 24
 
     obsidian_export_enabled: bool = False

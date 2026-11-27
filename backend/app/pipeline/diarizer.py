@@ -159,7 +159,7 @@ def _extract_segment_embedding(
     samples: np.ndarray,
     sample_rate: int = SAMPLE_RATE_HZ,
 ) -> np.ndarray:
-    """Compute a volume-invariant 16-D MFCC + spectral shape speaker embedding."""
+    """Compute a mic-tilt-tolerant 15-D MFCC speaker embedding (c1..c15, c1 attenuated)."""
     frame_len = int(0.025 * sample_rate)
     hop_len = int(0.010 * sample_rate)
     if len(samples) < frame_len:
@@ -176,15 +176,13 @@ def _extract_segment_embedding(
     mel_energies = np.maximum(spec @ _MEL_FBANK.T, 1e-10)
     log_mel = np.log(mel_energies)
     mfccs = dct(log_mel, type=2, axis=1, norm="ortho")[:, 1:16]  # skip c0 loudness
-
-    freqs = np.fft.rfftfreq(512, d=1.0 / sample_rate)[None, :]
-    spec_sum = np.maximum(np.sum(spec, axis=1, keepdims=True), 1e-10)
-    centroid_khz = np.sum(spec * freqs, axis=1, keepdims=True) / spec_sum / 1000.0
+    # Attenuate c1 (overall spectral tilt) so watch-vs-phone mic EQ shifts don't split 1 speaker
+    mfccs[:, 0] *= 0.30
 
     # Keep only active voiced frames so silence does not dilute vocal timbre.
     frame_rms = np.sqrt(np.mean(frames**2, axis=1))
     active_mask = frame_rms >= max(float(np.percentile(frame_rms, 30)), 1e-5)
-    feats = np.hstack([mfccs, centroid_khz])
+    feats = mfccs
     if np.any(active_mask):
         feats = feats[active_mask]
 
@@ -198,7 +196,7 @@ def diarize_pcm_acoustic(
     sample_rate: int = SAMPLE_RATE_HZ,
     min_speakers: int | None = None,
     max_speakers: int | None = None,
-    distance_threshold: float = 0.20,
+    distance_threshold: float = 0.28,
 ) -> DiarizationResult:
     """Zero-torch VAD + MFCC embedding + hierarchical cosine clustering diarizer."""
     if len(samples) < int(0.2 * sample_rate):
@@ -211,12 +209,12 @@ def diarize_pcm_acoustic(
     frames = samples[idx]
     rms = np.sqrt(np.mean(frames.astype(np.float64) ** 2, axis=1))
 
-    noise_floor = float(np.percentile(rms, 15))
+    noise_floor = float(np.percentile(rms, 5))
     peak_rms = float(np.percentile(rms, 95))
     if peak_rms < 1e-4:
         return DiarizationResult(turns=[], speakers=[], backend_used="acoustic")
 
-    vad_thresh = max(noise_floor * 2.5, peak_rms * 0.14, 0.004)
+    vad_thresh = min(max(noise_floor * 2.2, peak_rms * 0.14, 0.004), peak_rms * 0.35)
     voiced = rms >= vad_thresh
 
     # Smooth short <= 150 ms micro-pauses inside speech turns
@@ -250,10 +248,10 @@ def diarize_pcm_acoustic(
     if not raw_spans:
         return DiarizationResult(turns=[], speakers=[], backend_used="acoustic")
 
-    chunk_samples = int(2.0 * sample_rate)
+    chunk_samples = int(3.5 * sample_rate)
     segments: list[tuple[int, int]] = []
     for s_idx, e_idx in raw_spans:
-        if (e_idx - s_idx) <= int(2.8 * sample_rate):
+        if (e_idx - s_idx) <= int(4.5 * sample_rate):
             segments.append((s_idx, e_idx))
         else:
             pos = s_idx

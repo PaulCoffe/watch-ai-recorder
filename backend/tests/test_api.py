@@ -213,6 +213,14 @@ def test_upload_idempotency_diarization_and_speaker_rename(
         assert 'lang="ru"' in ui_resp.text
         assert "Панель управления" in ui_resp.text
 
+        # Delete session removes DB row and disk folder
+        assert client.delete("/api/v1/sessions/missing-id").status_code == 404
+        del_resp = client.delete(f"/api/v1/sessions/{session_id}")
+        assert del_resp.status_code == 200
+        assert del_resp.json()["deleted"] is True
+        assert client.get(f"/api/v1/sessions/{session_id}").status_code == 404
+        assert not (tmp_path / "data" / "recordings" / session_id).exists()
+
 
 def test_patch_task_status_and_bounds(tmp_path: Path) -> None:
     from app.db.models import SessionRecord

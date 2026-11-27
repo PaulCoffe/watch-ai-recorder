@@ -4,11 +4,14 @@ import asyncio
 import subprocess
 from pathlib import Path
 
+import numpy as np
+
 from app.audio.mixer import (
     AudioMixer,
     compute_track_metrics,
     estimate_sync_offset_ms,
     evaluate_phone_track,
+    switch_dominant_mic_pcm,
 )
 from tests.conftest import (
     generate_pocket_rustle_signal,
@@ -195,3 +198,57 @@ def test_mixer_real_m4a_mismatched_sample_rates_duet(tmp_path: Path) -> None:
         assert res_neg.mix_audio_path.stat().st_size > 1000
 
     asyncio.run(_run())
+
+
+def test_coarse_and_fine_alignment_large_offset() -> None:
+    sr = 16000
+    watch_sig = generate_speech_band_signal(
+        duration_sec=5.0, sample_rate=sr, delay_sec=0.0, seed=31
+    )
+    phone_sig = generate_speech_band_signal(
+        duration_sec=5.0, sample_rate=sr, delay_sec=1.500, seed=32
+    )
+    offset_ms, peak_corr = estimate_sync_offset_ms(
+        watch_sig, phone_sig, sample_rate=sr, max_lag_sec=10.0
+    )
+    assert peak_corr > 0.65
+    assert abs(offset_ms - 1500.0) <= 5.0
+
+
+def test_dominant_mic_switching_prevents_echo_and_doubling() -> None:
+    sr = 16000
+    n_half = int(1.5 * sr)
+    t_half = np.arange(n_half, dtype=np.float64) / sr
+    tone_a = 0.5 * np.sin(2.0 * np.pi * 650.0 * t_half)
+    tone_b = 0.5 * np.sin(2.0 * np.pi * 920.0 * t_half)
+
+    # First 1.5s: speaker near watch (phone hears weak delayed bleed).
+    # Next 1.5s: speaker near phone (watch hears weak 12ms-delayed bleed).
+    rng = np.random.default_rng(7)
+    bleed_delay = int(0.012 * sr)
+    watch_track = np.concatenate(
+        [
+            tone_a + rng.normal(0.0, 0.005, n_half),
+            0.12 * np.roll(tone_b, bleed_delay) + rng.normal(0.0, 0.005, n_half),
+        ]
+    ).astype(np.float32)
+    phone_track = np.concatenate(
+        [
+            0.12 * np.roll(tone_a, bleed_delay) + rng.normal(0.0, 0.005, n_half),
+            tone_b + rng.normal(0.0, 0.005, n_half),
+        ]
+    ).astype(np.float32)
+
+    mixed, choices = switch_dominant_mic_pcm(
+        watch_track,
+        phone_track,
+        sync_offset_ms=0.0,
+        sample_rate=sr,
+        default_phone=False,
+    )
+    assert len(mixed) == len(watch_track)
+    # First half dominated by watch (0), second half switches cleanly to phone (1)
+    assert np.mean(choices[: len(choices) // 3] == 0) > 0.9
+    assert np.mean(choices[-len(choices) // 3 :] == 1) > 0.9
+    # Dominant-mic switching outputs strictly {0, 1} per frame (never simultaneous amix)
+    assert set(np.unique(choices)).issubset({0, 1})

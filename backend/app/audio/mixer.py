@@ -1,4 +1,4 @@
-"""Acoustic cross-correlation sync, speech-band SNR heuristics, and ffmpeg mixing."""
+"""Acoustic cross-correlation sync, speech-band SNR heuristics, and dominant-mic mixing."""
 
 import asyncio
 from dataclasses import dataclass
@@ -30,17 +30,18 @@ class MixResult:
     phone_discarded_reason: str | None
 
 
-async def _run_ffmpeg(args: list[str]) -> bytes:
+async def _run_ffmpeg(args: list[str], stdin_bytes: bytes | None = None) -> bytes:
     proc = await asyncio.create_subprocess_exec(
         "ffmpeg",
         "-y",
         "-v",
         "error",
         *args,
+        stdin=asyncio.subprocess.PIPE if stdin_bytes is not None else None,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    stdout, stderr = await proc.communicate()
+    stdout, stderr = await proc.communicate(input=stdin_bytes)
     if proc.returncode != 0:
         err_msg = stderr.decode("utf-8", errors="replace").strip()
         raise RuntimeError(f"ffmpeg failed ({proc.returncode}): {err_msg}")
@@ -76,6 +77,15 @@ def _bandpass(samples: np.ndarray, low_hz: float, high_hz: float, sample_rate: i
     if low >= high:
         return samples.astype(np.float64, copy=False)
     sos = signal.butter(4, [low, high], btype="bandpass", output="sos")
+    return signal.sosfiltfilt(sos, samples.astype(np.float64, copy=False))
+
+
+def _highpass(samples: np.ndarray, cutoff_hz: float, sample_rate: int) -> np.ndarray:
+    if len(samples) < 32:
+        return samples.astype(np.float64, copy=False)
+    nyq = 0.5 * sample_rate
+    wn = min(max(1.0, cutoff_hz) / nyq, 0.95)
+    sos = signal.butter(4, wn, btype="highpass", output="sos")
     return signal.sosfiltfilt(sos, samples.astype(np.float64, copy=False))
 
 
@@ -127,7 +137,6 @@ def compute_track_metrics(
     low_rms = float(np.sqrt(np.mean(low_band * low_band)))
     low_freq_rustle_ratio = low_rms / (speech_rms + 1e-6)
 
-    # Fabric rustle in a pocket exhibits heavy sub-250 Hz thumps relative to intelligible speech.
     if speech_snr_db < 12.0 and low_freq_rustle_ratio > 2.0:
         rustle_score = float(min(1.0, (low_freq_rustle_ratio - 2.0) / 3.0))
     else:
@@ -142,18 +151,28 @@ def compute_track_metrics(
     )
 
 
+def _rms_envelope_100hz(samples: np.ndarray, sample_rate: int) -> np.ndarray:
+    """Compute 100 Hz (10 ms hop) RMS speech-energy envelope for coarse sync."""
+    hop = max(1, int(0.010 * sample_rate))
+    win = max(hop, int(0.020 * sample_rate))
+    if len(samples) < win:
+        return np.zeros(0, dtype=np.float64)
+    n_frames = 1 + (len(samples) - win) // hop
+    idx = np.arange(win)[None, :] + np.arange(n_frames)[:, None] * hop
+    return np.sqrt(np.mean(samples[idx] ** 2, axis=1))
+
+
 def estimate_sync_offset_ms(
     watch_samples: np.ndarray,
     phone_samples: np.ndarray,
     sample_rate: int = SAMPLE_RATE_HZ,
-    max_lag_sec: float = 5.0,
-    window_sec: float = 30.0,
+    max_lag_sec: float = 10.0,
+    window_sec: float = 45.0,
 ) -> tuple[float, float]:
-    """Estimate lag (in ms) of phone relative to watch using speech-band FFT cross-correlation.
+    """Two-stage (coarse 100 Hz envelope + fine 16 kHz PCM) lag estimation in ms.
 
-    Positive offset means `phone` lags behind `watch` (watch started earlier, so delay watch
-    by `offset_ms` to align). Negative offset means `phone` leads `watch`.
-    Returns `(sync_offset_ms, normalized_peak_correlation)`.
+    Positive offset means `phone` lags behind `watch` (pad watch start to align).
+    Negative offset means `phone` leads `watch` (pad phone start to align).
     """
     max_samples = int(window_sec * sample_rate)
     w = _bandpass(watch_samples[:max_samples], 300.0, 3400.0, sample_rate)
@@ -169,14 +188,42 @@ def estimate_sync_offset_ms(
     if w_norm < 1e-6 or p_norm < 1e-6:
         return 0.0, 0.0
 
+    # Stage 1: Coarse alignment via 100 Hz energy envelope across full +/-max_lag_sec
+    max_lag_samples = int(max_lag_sec * sample_rate)
+    coarse_center_samples: int | None = None
+    env_w = _rms_envelope_100hz(w, sample_rate)
+    env_p = _rms_envelope_100hz(p, sample_rate)
+    if len(env_w) >= 20 and len(env_p) >= 20:
+        ew = env_w - np.mean(env_w)
+        ep = env_p - np.mean(env_p)
+        ew_n = float(np.linalg.norm(ew))
+        ep_n = float(np.linalg.norm(ep))
+        if ew_n > 1e-6 and ep_n > 1e-6:
+            env_corr = signal.correlate(ep / ep_n, ew / ew_n, mode="full", method="fft")
+            env_lags = signal.correlation_lags(len(ep), len(ew), mode="full")
+            max_env_lag = int(max_lag_sec * 100.0)
+            env_mask = np.abs(env_lags) <= max_env_lag
+            if np.any(env_mask):
+                best_env_idx = int(np.argmax(env_corr[env_mask]))
+                coarse_lag_frames = int(env_lags[env_mask][best_env_idx])
+                coarse_center_samples = int(coarse_lag_frames * round(0.010 * sample_rate))
+
+    # Stage 2: Fine 16 kHz waveform cross-correlation within +/-80 ms of coarse lag
     w_unit = w / w_norm
     p_unit = p / p_norm
-
     corr = signal.correlate(p_unit, w_unit, mode="full", method="fft")
     lags = signal.correlation_lags(len(p_unit), len(w_unit), mode="full")
 
-    max_lag_samples = int(max_lag_sec * sample_rate)
-    mask = np.abs(lags) <= max_lag_samples
+    if coarse_center_samples is not None:
+        fine_radius = int(0.080 * sample_rate)
+        mask = (np.abs(lags) <= max_lag_samples) & (
+            np.abs(lags - coarse_center_samples) <= fine_radius
+        )
+    else:
+        mask = np.abs(lags) <= max_lag_samples
+
+    if not np.any(mask):
+        mask = np.abs(lags) <= max_lag_samples
     if not np.any(mask):
         return 0.0, 0.0
 
@@ -213,10 +260,149 @@ def evaluate_phone_track(
     return None
 
 
-class AudioMixer:
-    """Orchestrates decoding, quality evaluation, sync alignment, and loudnorm mixing."""
+def _align_tracks(
+    watch_pcm: np.ndarray,
+    phone_pcm: np.ndarray,
+    sync_offset_ms: float,
+    sample_rate: int = SAMPLE_RATE_HZ,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Align watch and phone PCM arrays to the same timeline by zero-padding start/end."""
+    delay_samples = int(round(abs(sync_offset_ms) * sample_rate / 1000.0))
+    if sync_offset_ms > 5.0 and delay_samples > 0:
+        w = np.concatenate([np.zeros(delay_samples, dtype=np.float64), watch_pcm])
+        p = phone_pcm.astype(np.float64, copy=True)
+    elif sync_offset_ms < -5.0 and delay_samples > 0:
+        w = watch_pcm.astype(np.float64, copy=True)
+        p = np.concatenate([np.zeros(delay_samples, dtype=np.float64), phone_pcm])
+    else:
+        w = watch_pcm.astype(np.float64, copy=True)
+        p = phone_pcm.astype(np.float64, copy=True)
 
-    def __init__(self, min_phone_snr_db: float = 6.0, sync_max_lag_sec: float = 5.0) -> None:
+    max_len = max(len(w), len(p))
+    if len(w) < max_len:
+        w = np.pad(w, (0, max_len - len(w)))
+    if len(p) < max_len:
+        p = np.pad(p, (0, max_len - len(p)))
+    return w, p
+
+
+def _normalize_speech_level(
+    samples: np.ndarray,
+    sample_rate: int = SAMPLE_RATE_HZ,
+    target_dbfs: float = -18.0,
+) -> tuple[np.ndarray, float]:
+    """Apply 80 Hz highpass and normalize active speech RMS to target dBFS."""
+    hp = _highpass(samples, 80.0, sample_rate)
+    speech = _bandpass(hp, 300.0, 3400.0, sample_rate)
+    frame_len = int(0.020 * sample_rate)
+    n_frames = len(speech) // frame_len
+    if n_frames >= 4:
+        trimmed = speech[: n_frames * frame_len].reshape(n_frames, frame_len)
+        frame_rms = np.sqrt(np.mean(trimmed * trimmed, axis=1))
+        noise_floor = max(float(np.percentile(frame_rms, 15)), 1e-5)
+        speech_rms = max(float(np.percentile(frame_rms, 90)), noise_floor)
+    else:
+        noise_floor = 1e-5
+        speech_rms = max(float(np.sqrt(np.mean(speech * speech))), 1e-5)
+
+    target_rms = 10.0 ** (target_dbfs / 20.0)
+    gain = min(12.0, target_rms / max(speech_rms, 1e-4))
+    normalized = np.clip(hp * gain, -0.98, 0.98)
+    return normalized, noise_floor * gain
+
+
+def switch_dominant_mic_pcm(
+    watch_pcm: np.ndarray,
+    phone_pcm: np.ndarray,
+    sync_offset_ms: float,
+    sample_rate: int = SAMPLE_RATE_HZ,
+    default_phone: bool = True,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Combine two aligned tracks by switching cleanly to only ONE dominant mic at a time.
+
+    Uses 20 ms frames, ~240 ms hysteresis (80 ms fast-switch when active mic is silent),
+    and 40 ms raised-cosine crossfades so echo and comb-filtering doubling cannot occur.
+    Returns `(mixed_pcm_float32, active_track_per_frame)` where `0=watch`, `1=phone`.
+    """
+    w_aln, p_aln = _align_tracks(watch_pcm, phone_pcm, sync_offset_ms, sample_rate)
+    n_samples = len(w_aln)
+    if n_samples == 0:
+        return np.zeros(0, dtype=np.float32), np.zeros(0, dtype=np.int8)
+
+    w_norm, w_noise = _normalize_speech_level(w_aln, sample_rate)
+    p_norm, p_noise = _normalize_speech_level(p_aln, sample_rate)
+
+    w_speech = _bandpass(w_norm, 300.0, 3400.0, sample_rate)
+    p_speech = _bandpass(p_norm, 300.0, 3400.0, sample_rate)
+
+    frame_len = int(0.020 * sample_rate)  # 20 ms
+    n_frames = max(1, (n_samples + frame_len - 1) // frame_len)
+    pad_len = n_frames * frame_len - n_samples
+    w_pad = np.pad(w_speech, (0, pad_len)) if pad_len else w_speech
+    p_pad = np.pad(p_speech, (0, pad_len)) if pad_len else p_speech
+
+    w_rms = np.sqrt(np.mean(w_pad.reshape(n_frames, frame_len) ** 2, axis=1))
+    p_rms = np.sqrt(np.mean(p_pad.reshape(n_frames, frame_len) ** 2, axis=1))
+
+    w_excess = w_rms / max(w_noise, 1e-5)
+    p_excess = p_rms / max(p_noise, 1e-5)
+
+    active = 1 if default_phone else 0
+    # If one track starts with speech while the other is zero-padded silence, pick the live one
+    if w_excess[0] > 2.5 and p_excess[0] < 1.2:
+        active = 0
+    elif p_excess[0] > 2.5 and w_excess[0] < 1.2:
+        active = 1
+
+    choices = np.empty(n_frames, dtype=np.int8)
+    hold_count = 0
+    hysteresis_frames = 12  # ~240 ms
+    fast_switch_frames = 4  # ~80 ms when current mic is near silence
+
+    for idx in range(n_frames):
+        cur_ex = p_excess[idx] if active == 1 else w_excess[idx]
+        oth_ex = w_excess[idx] if active == 1 else p_excess[idx]
+
+        if oth_ex > cur_ex * 1.35 and oth_ex > 1.8:
+            hold_count += 1
+            needed = fast_switch_frames if cur_ex < 1.4 else hysteresis_frames
+            if hold_count >= needed:
+                active = 1 - active
+                hold_count = 0
+        else:
+            hold_count = 0
+        choices[idx] = active
+
+    # Build sample-level gain masks with 40 ms raised-cosine crossfades only at transitions
+    gain_phone = np.zeros(n_samples, dtype=np.float64)
+    for idx, ch in enumerate(choices):
+        s = idx * frame_len
+        e = min(n_samples, s + frame_len)
+        gain_phone[s:e] = float(ch)
+
+    fade_samples = min(int(0.040 * sample_rate), n_samples)
+    if fade_samples >= 4:
+        transitions = np.where(np.diff(choices) != 0)[0]
+        for tr_idx in transitions:
+            center = (int(tr_idx) + 1) * frame_len
+            start = max(0, center - fade_samples // 2)
+            end = min(n_samples, start + fade_samples)
+            span = end - start
+            if span >= 2:
+                target_val = float(choices[tr_idx + 1])
+                start_val = float(choices[tr_idx])
+                ramp = 0.5 * (1.0 - np.cos(np.pi * np.linspace(0.0, 1.0, span)))
+                gain_phone[start:end] = start_val + (target_val - start_val) * ramp
+
+    gain_watch = 1.0 - gain_phone
+    mixed = np.clip(w_norm * gain_watch + p_norm * gain_phone, -0.98, 0.98)
+    return mixed.astype(np.float32), choices
+
+
+class AudioMixer:
+    """Orchestrates decoding, quality evaluation, sync alignment, and dominant-mic mixing."""
+
+    def __init__(self, min_phone_snr_db: float = 6.0, sync_max_lag_sec: float = 10.0) -> None:
         self.min_phone_snr_db = min_phone_snr_db
         self.sync_max_lag_sec = sync_max_lag_sec
 
@@ -227,7 +413,7 @@ class AudioMixer:
         phone_path: Path | None,
         in_pocket: bool,
     ) -> MixResult:
-        """Analyze tracks, decide primary vs duet mix, and render normalized mix.m4a."""
+        """Analyze tracks, decide primary vs dominant-mic mix, and render mix.m4a."""
         if watch_path is None and phone_path is None:
             raise ValueError("Cannot mix session without any audio files")
 
@@ -253,7 +439,6 @@ class AudioMixer:
             )
 
             if discarded_reason is not None:
-                # Keep phone.m4a archived as backup; normalize clean watch track into mix.m4a.
                 await self._render_single(watch_path, mix_path, sample_rate=16000)
                 return MixResult(
                     selected_track="watch",
@@ -271,8 +456,17 @@ class AudioMixer:
                 sample_rate=SAMPLE_RATE_HZ,
                 max_lag_sec=self.sync_max_lag_sec,
             )
-            await self._render_duet_mix(watch_path, phone_path, mix_path, sync_offset_ms)
-            duration_sec = max(watch_metrics.duration_sec, phone_metrics.duration_sec)
+            default_phone = phone_metrics.speech_snr_db >= watch_metrics.speech_snr_db
+            mixed_pcm, _ = await asyncio.to_thread(
+                switch_dominant_mic_pcm,
+                watch_pcm,
+                phone_pcm,
+                sync_offset_ms,
+                SAMPLE_RATE_HZ,
+                default_phone,
+            )
+            await self._encode_pcm_to_m4a(mixed_pcm, mix_path)
+            duration_sec = round(len(mixed_pcm) / float(SAMPLE_RATE_HZ), 3)
             return MixResult(
                 selected_track="mix",
                 mix_audio_path=mix_path,
@@ -318,7 +512,7 @@ class AudioMixer:
                 "-i",
                 str(src_path),
                 "-af",
-                f"{norm_fmt},loudnorm=I=-16:TP=-1.5:LRA=11,{norm_fmt}",
+                f"{norm_fmt},highpass=f=80,loudnorm=I=-16:TP=-1.5:LRA=11,{norm_fmt}",
                 "-ac",
                 "1",
                 "-ar",
@@ -331,44 +525,20 @@ class AudioMixer:
             ]
         )
 
-    async def _render_duet_mix(
-        self,
-        watch_path: Path,
-        phone_path: Path,
-        dst_path: Path,
-        sync_offset_ms: float,
-    ) -> None:
-        norm_fmt = "aresample=48000,aformat=sample_rates=48000:channel_layouts=mono"
-        loudnorm = "loudnorm=I=-16:TP=-1.5:LRA=11"
-        delay_ms = int(round(abs(sync_offset_ms)))
-        if sync_offset_ms > 5.0 and delay_ms > 0:
-            # Phone lagged behind watch: delay watch so events align.
-            w_chain = f"[0:a]{norm_fmt},adelay={delay_ms}:all=1,{loudnorm},{norm_fmt}[w]"
-            p_chain = f"[1:a]{norm_fmt},{loudnorm},{norm_fmt}[p]"
-        elif sync_offset_ms < -5.0 and delay_ms > 0:
-            # Watch lagged behind phone: delay phone so events align.
-            w_chain = f"[0:a]{norm_fmt},{loudnorm},{norm_fmt}[w]"
-            p_chain = f"[1:a]{norm_fmt},adelay={delay_ms}:all=1,{loudnorm},{norm_fmt}[p]"
-        else:
-            w_chain = f"[0:a]{norm_fmt},{loudnorm},{norm_fmt}[w]"
-            p_chain = f"[1:a]{norm_fmt},{loudnorm},{norm_fmt}[p]"
-
-        filter_complex = (
-            f"{w_chain};{p_chain};"
-            "[w][p]amix=inputs=2:duration=longest:dropout_transition=2:normalize=0,"
-            "alimiter=limit=0.95[out]"
-        )
-
+    async def _encode_pcm_to_m4a(self, pcm: np.ndarray, dst_path: Path) -> None:
+        raw_bytes = pcm.astype(np.float32, copy=False).tobytes()
         await _run_ffmpeg(
             [
+                "-f",
+                "f32le",
+                "-ac",
+                "1",
+                "-ar",
+                str(SAMPLE_RATE_HZ),
                 "-i",
-                str(watch_path),
-                "-i",
-                str(phone_path),
-                "-filter_complex",
-                filter_complex,
-                "-map",
-                "[out]",
+                "pipe:0",
+                "-af",
+                "loudnorm=I=-16:TP=-1.5:LRA=11",
                 "-ac",
                 "1",
                 "-ar",
@@ -376,7 +546,8 @@ class AudioMixer:
                 "-c:a",
                 "aac",
                 "-b:a",
-                "128k",
+                "96k",
                 str(dst_path),
-            ]
+            ],
+            stdin_bytes=raw_bytes,
         )

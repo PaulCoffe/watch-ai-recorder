@@ -189,14 +189,18 @@ def test_faster_whisper_transcribe_sync_passes_float32_ndarray_on_m4a(tmp_path: 
             seg = SimpleNamespace(text="Hello world", start=0.1, end=0.8, words=words)
             return [seg], SimpleNamespace(language="en")
 
-    transcriber = FasterWhisperTranscriber(model_size="small", language="en")
+    transcriber = FasterWhisperTranscriber(model_size="small", language="ru")
     result = transcriber._transcribe_sync(_DummyModel(), m4a_path)
 
     audio_arg = captured["audio"]
+    kwargs = captured["kwargs"]
     assert isinstance(audio_arg, np.ndarray)
     assert audio_arg.dtype == np.float32
     assert audio_arg.ndim == 1
     assert len(audio_arg) > 16000
+    assert kwargs["condition_on_previous_text"] is False
+    assert kwargs["vad_parameters"] == {"min_silence_duration_ms": 400}
+    assert isinstance(kwargs["initial_prompt"], str) and len(kwargs["initial_prompt"]) > 0
     assert result.text == "Hello world"
     assert result.language == "en"
     assert [w.word for w in result.words] == ["Hello", "world"]

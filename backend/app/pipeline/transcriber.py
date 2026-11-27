@@ -95,11 +95,17 @@ class FasterWhisperTranscriber(BaseTranscriber):
         device: str = "cpu",
         compute_type: str = "int8",
         language: str = "",
+        initial_prompt: str = "",
     ) -> None:
         self.model_size = model_size
         self.device = device
         self.compute_type = compute_type
         self.language = language.strip() or None
+        self.initial_prompt = initial_prompt.strip() or (
+            "Привет. Запись встречи, заметки, решения и задачи."
+            if self.language == "ru"
+            else None
+        )
         self._model: Any = None
         self._lock = asyncio.Lock()
 
@@ -145,13 +151,18 @@ class FasterWhisperTranscriber(BaseTranscriber):
         if len(audio_np) == 0:
             return TranscriptResult(text="", language=self.language, words=[])
 
-        segments, info = model.transcribe(
-            audio_np,
-            language=self.language,
-            vad_filter=True,
-            beam_size=5,
-            word_timestamps=True,
-        )
+        transcribe_kwargs: dict[str, Any] = {
+            "language": self.language,
+            "vad_filter": True,
+            "vad_parameters": {"min_silence_duration_ms": 400},
+            "condition_on_previous_text": False,
+            "beam_size": 5,
+            "word_timestamps": True,
+        }
+        if self.initial_prompt:
+            transcribe_kwargs["initial_prompt"] = self.initial_prompt
+
+        segments, info = model.transcribe(audio_np, **transcribe_kwargs)
         texts: list[str] = []
         words: list[WordTiming] = []
         for seg in segments:
@@ -286,4 +297,5 @@ def build_transcriber(settings: Settings) -> BaseTranscriber:
         device=settings.whisper_device,
         compute_type=settings.whisper_compute_type,
         language=settings.whisper_language,
+        initial_prompt=settings.whisper_initial_prompt,
     )
