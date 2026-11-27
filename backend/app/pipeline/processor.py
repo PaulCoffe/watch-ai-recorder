@@ -18,6 +18,7 @@ from app.pipeline.diarizer import (
 )
 from app.pipeline.llm import LLMAnalyzer, is_trivial_noise
 from app.pipeline.obsidian import ObsidianExporter
+from app.pipeline.retention import cleanup_expired_audio
 from app.pipeline.transcriber import BaseTranscriber, build_transcriber
 
 logger = logging.getLogger(__name__)
@@ -146,6 +147,12 @@ class SessionProcessor:
                     record.obsidian_file_path = str(export_path)
 
                 await db.commit()
+
+            await cleanup_expired_audio(
+                session_factory=self.session_factory,
+                recordings_dir=self.settings.recordings_dir,
+                retention_hours=self.settings.audio_retention_hours,
+            )
         except Exception as exc:
             logger.exception("Failed processing session %s", session_id)
             async with self.session_factory() as db:

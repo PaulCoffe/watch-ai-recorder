@@ -56,6 +56,7 @@ class Settings(BaseSettings):
 
     min_phone_snr_db: float = 6.0
     sync_max_lag_sec: float = 5.0
+    audio_retention_hours: int = 24
 
     obsidian_export_enabled: bool = False
     obsidian_export_dir: str = ""

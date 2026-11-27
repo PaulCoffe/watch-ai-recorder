@@ -162,6 +162,12 @@ async def reprocess_session(
     if record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
 
+    if not record.watch_audio_path and not record.phone_audio_path:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Audio files were purged by retention policy and cannot be reprocessed",
+        )
+
     override_prompt = body.custom_prompt if body is not None else None
     if override_prompt is not None:
         record.custom_prompt = override_prompt
