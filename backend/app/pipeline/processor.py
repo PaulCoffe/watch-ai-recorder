@@ -92,7 +92,9 @@ class SessionProcessor:
                 phone_path=phone_path,
                 in_pocket=in_pocket,
             )
-            transcript_res = await self.transcriber.transcribe(mix_result.mix_audio_path)
+            transcript_res = await self.transcriber.transcribe(
+                mix_result.asr_audio_path or mix_result.mix_audio_path
+            )
 
             if is_trivial_noise(transcript_res.text):
                 utterances = []

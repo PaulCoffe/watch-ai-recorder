@@ -340,3 +340,17 @@ def test_watch_button_tap_rumble_does_not_steal_focus_from_phone() -> None:
     )
     # Phone (1) must stay dominant across the entire clip despite watch button-tap rumble
     assert np.mean(choices == 1) == 1.0
+
+
+def test_asr_sum_is_aligned_and_normalized() -> None:
+    from app.audio.mixer import build_asr_sum_pcm
+
+    sr = 16000
+    base = generate_speech_band_signal(duration_sec=3.0, sample_rate=sr, delay_sec=0.0, seed=51)
+    quiet = (0.05 * base).astype(np.float32)
+    summed = build_asr_sum_pcm(base, quiet, sync_offset_ms=0.0, sample_rate=sr)
+    assert len(summed) == len(base)
+    assert 0.45 <= float(np.max(np.abs(summed))) <= 0.5001
+    # Coherent sum of the aligned quiet copy must correlate with the loud track
+    corr = float(np.corrcoef(summed, base)[0, 1])
+    assert corr > 0.95

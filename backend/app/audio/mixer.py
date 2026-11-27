@@ -29,6 +29,7 @@ class MixResult:
     watch_snr_db: float | None
     phone_snr_db: float | None
     phone_discarded_reason: str | None
+    asr_audio_path: Path | None = None
 
 
 async def _run_ffmpeg(args: list[str], stdin_bytes: bytes | None = None) -> bytes:
@@ -434,8 +435,57 @@ def switch_dominant_mic_pcm(
     return mixed.astype(np.float32), choices
 
 
+def build_asr_sum_pcm(
+    watch_pcm: np.ndarray,
+    phone_pcm: np.ndarray,
+    sync_offset_ms: float,
+    sample_rate: int = SAMPLE_RATE_HZ,
+) -> np.ndarray:
+    """Sum GCC-PHAT-aligned tracks after RMS normalization, for speech recognition only.
+
+    Both mics hear the same voice at millisecond-level alignment, so coherent
+    summation raises speech SNR for quiet arm's-length phrases that either mic
+    alone would lose. The listening mix keeps single-mic switching (no echo).
+    """
+    w_aln, p_aln = _align_tracks(watch_pcm, phone_pcm, sync_offset_ms, sample_rate)
+
+    def _norm(x: np.ndarray) -> np.ndarray:
+        hp = _highpass(x, 80.0, sample_rate)
+        rms = float(np.sqrt(np.mean(hp * hp))) if len(hp) else 0.0
+        return hp / max(rms, 1e-6)
+
+    summed = _norm(w_aln) + _norm(p_aln)
+    peak = float(np.max(np.abs(summed))) if len(summed) else 0.0
+    if peak > 0.0:
+        summed = summed * (0.5 / peak)
+    return summed.astype(np.float32)
+
+
 class AudioMixer:
     """Orchestrates decoding, quality evaluation, GCC-PHAT sync, and dominant-mic mixing."""
+
+    async def _encode_pcm_to_wav(self, pcm: np.ndarray, dst_path: Path) -> None:
+        """Write the ASR-only signal as 16 kHz mono WAV with a single AGC pass."""
+        await _run_ffmpeg(
+            [
+                "-f",
+                "f32le",
+                "-ac",
+                "1",
+                "-ar",
+                str(SAMPLE_RATE_HZ),
+                "-i",
+                "pipe:0",
+                "-af",
+                "highpass=f=80,dynaudnorm=f=150:g=11:p=0.9:m=16:s=5",
+                "-ac",
+                "1",
+                "-ar",
+                str(SAMPLE_RATE_HZ),
+                str(dst_path),
+            ],
+            stdin_bytes=pcm.astype(np.float32, copy=False).tobytes(),
+        )
 
     def __init__(self, min_phone_snr_db: float = 6.0, sync_max_lag_sec: float = 4.0) -> None:
         self.min_phone_snr_db = min_phone_snr_db
@@ -506,6 +556,11 @@ class AudioMixer:
                 phone_metrics.speech_snr_db,
             )
             await self._encode_pcm_to_m4a(mixed_pcm, mix_path)
+            asr_pcm = await asyncio.to_thread(
+                build_asr_sum_pcm, watch_pcm, phone_pcm, sync_offset_ms, SAMPLE_RATE_HZ
+            )
+            asr_path = session_dir / "asr.wav"
+            await self._encode_pcm_to_wav(asr_pcm, asr_path)
             duration_sec = round(len(mixed_pcm) / float(SAMPLE_RATE_HZ), 3)
             return MixResult(
                 selected_track="mix",
@@ -515,6 +570,7 @@ class AudioMixer:
                 watch_snr_db=watch_metrics.speech_snr_db,
                 phone_snr_db=phone_metrics.speech_snr_db,
                 phone_discarded_reason=None,
+                asr_audio_path=asr_path,
             )
 
         if watch_path is not None:
