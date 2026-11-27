@@ -8,7 +8,7 @@ import numpy as np
 from scipy import signal
 
 SAMPLE_RATE_HZ = 16000
-DYNAUDNORM_FILTER = "highpass=f=80,dynaudnorm=f=150:g=11:p=0.9:m=20"
+DYNAUDNORM_FILTER = "highpass=f=80,dynaudnorm=f=250:g=15:p=0.9:m=6"
 
 
 @dataclass(slots=True)
@@ -156,16 +156,15 @@ def estimate_sync_offset_ms(
     watch_samples: np.ndarray,
     phone_samples: np.ndarray,
     sample_rate: int = SAMPLE_RATE_HZ,
-    max_lag_sec: float = 10.0,
+    max_lag_sec: float = 4.0,
     window_sec: float = 60.0,
     min_peak_z: float = 6.0,
 ) -> tuple[float, float]:
-    """Estimate lag (in ms) using GCC-PHAT on speech-band (150-4000 Hz) PCM.
+    """Estimate lag (in ms) using pure GCC-PHAT on speech-band (150-4000 Hz) PCM.
 
-    GCC-PHAT whitens the cross-power spectrum so a loud close-up burst on one mic
-    never hijacks alignment. Returns `(sync_offset_ms, peak_z)`. If `peak_z < min_peak_z`
-    (uncorrelated/silent tracks), falls back safely to `(0.0, peak_z)`.
-    Positive offset means `phone` lags behind `watch` (pad watch start to align).
+    GCC-PHAT whitens the cross-power spectrum strictly inside the 150-4000 Hz
+    passband with 1e-12 denominator so quiet speech bins contribute equally while
+    stopband filter residuals cannot create a false lag=0 spike.
     """
     max_samples = int(window_sec * sample_rate)
     w = _bandpass(watch_samples[:max_samples], 150.0, 4000.0, sample_rate)
@@ -184,17 +183,13 @@ def estimate_sync_offset_ms(
     fft_p = np.fft.rfft(p, n=n_fft)
     cross = fft_p * np.conj(fft_w)
 
-    # Whiten strictly inside the speech passband (150-4000 Hz) with a relative floor
-    # so stopband filter residuals cannot create a false lag=0 spike.
     freqs = np.fft.rfftfreq(n_fft, d=1.0 / float(sample_rate))
     band_mask = (freqs >= 150.0) & (freqs <= 4000.0)
     mag = np.abs(cross)
-    band_peak = float(np.max(mag[band_mask])) if np.any(band_mask) else 0.0
-    if band_peak <= 0.0:
+    if not np.any(band_mask) or float(np.max(mag[band_mask])) <= 0.0:
         return 0.0, 0.0
-    rel_floor = max(1e-10, 1e-4 * band_peak)
     cross_phat = np.zeros_like(cross)
-    cross_phat[band_mask] = cross[band_mask] / (mag[band_mask] + rel_floor)
+    cross_phat[band_mask] = cross[band_mask] / (mag[band_mask] + 1e-12)
     cc = np.fft.irfft(cross_phat, n=n_fft)
 
     max_lag_samples = min(int(max_lag_sec * sample_rate), (n_fft // 2) - 1)
@@ -274,6 +269,36 @@ def _frame_noise_floor(speech_band: np.ndarray, frame_len: int) -> float:
     return max(float(np.percentile(rms, 15)), 1e-4)
 
 
+def _soft_clip(samples: np.ndarray, knee: float = 0.85, ceiling: float = 0.95) -> np.ndarray:
+    """Softly limit peaks into [-ceiling, +ceiling] without distorting speech below knee."""
+    abs_x = np.abs(samples)
+    head = ceiling - knee
+    return np.where(
+        abs_x > knee,
+        np.sign(samples) * (knee + head * np.tanh((abs_x - knee) / max(head, 1e-6))),
+        samples,
+    )
+
+
+def _level_match_track(
+    hp_samples: np.ndarray,
+    frame_rms: np.ndarray,
+    scores: np.ndarray,
+    target_rms: float = 0.08,
+    max_gain: float = 12.0,
+) -> np.ndarray:
+    """Scale track so its p90 voiced RMS matches target_rms before crossfading."""
+    voiced_rms = frame_rms[scores > 2.0]
+    if len(voiced_rms) >= 2:
+        ref_rms = float(np.percentile(voiced_rms, 90))
+    elif len(frame_rms) > 0:
+        ref_rms = float(np.percentile(frame_rms, 90))
+    else:
+        ref_rms = float(np.sqrt(np.mean(hp_samples * hp_samples))) if len(hp_samples) else 0.0
+    gain = min(max_gain, target_rms / max(ref_rms, 1e-4))
+    return _soft_clip(hp_samples * gain, knee=0.85, ceiling=0.95)
+
+
 def switch_dominant_mic_pcm(
     watch_pcm: np.ndarray,
     phone_pcm: np.ndarray,
@@ -285,10 +310,10 @@ def switch_dominant_mic_pcm(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Combine aligned tracks by switching cleanly to ONLY ONE dominant mic at a time.
 
-    Uses 40 ms frames, ~300 ms hysteresis (120 ms fast-switch when active mic is silent),
-    and 50 ms raised-cosine crossfades using SNR-weighted speech-band energy without
-    boosting quiet noise prior to switching.
-    Returns `(mixed_pcm_float32, active_track_per_frame)` where `0=watch`, `1=phone`.
+    Favors `phone` by default when valid: switches phone -> watch only when watch is
+    substantially stronger (`w_score > p_score * 2.2` and `w_score > 3.0`) for ~480 ms,
+    and returns to phone quickly when `p_score >= w_score * 0.8` for ~120 ms.
+    Tracks are voiced-RMS level-matched to 0.08 before raised-cosine crossfading.
     """
     w_aln, p_aln = _align_tracks(watch_pcm, phone_pcm, sync_offset_ms, sample_rate)
     n_samples = len(w_aln)
@@ -319,29 +344,41 @@ def switch_dominant_mic_pcm(
     p_score = (p_rms / p_noise) * p_snr_weight
 
     active = 1 if default_phone else 0
-    if w_score[0] > 2.5 and p_score[0] < 1.2:
+    if w_score[0] > 3.0 and p_score[0] < 1.2:
         active = 0
-    elif p_score[0] > 2.5 and w_score[0] < 1.2:
+    elif p_score[0] > 2.0 and w_score[0] < 1.2:
         active = 1
 
     choices = np.empty(n_frames, dtype=np.int8)
     hold_count = 0
-    hysteresis_frames = 8  # ~320 ms
-    fast_switch_frames = 3  # ~120 ms when current mic is near silence
+    watch_takeover_frames = 12  # ~480 ms
+    phone_return_frames = 3  # ~120 ms
+    symmetric_switch_frames = 8  # ~320 ms when default_phone=False
 
     for idx in range(n_frames):
-        cur_sc = p_score[idx] if active == 1 else w_score[idx]
-        oth_sc = w_score[idx] if active == 1 else p_score[idx]
+        ws = float(w_score[idx])
+        ps = float(p_score[idx])
+        if active == 1:
+            want_switch = ws > ps * 2.2 and ws > 3.0
+            needed = watch_takeover_frames
+        elif default_phone:
+            want_switch = ps >= ws * 0.8 and (ps > 1.5 or ws < 1.4)
+            needed = phone_return_frames
+        else:
+            want_switch = ps > ws * 1.5 and ps > 2.0
+            needed = symmetric_switch_frames
 
-        if oth_sc > cur_sc * 1.35 and oth_sc > 1.8:
+        if want_switch:
             hold_count += 1
-            needed = fast_switch_frames if cur_sc < 1.4 else hysteresis_frames
             if hold_count >= needed:
                 active = 1 - active
                 hold_count = 0
         else:
             hold_count = 0
         choices[idx] = active
+
+    w_lvl = _level_match_track(w_hp, w_rms, w_score)
+    p_lvl = _level_match_track(p_hp, p_rms, p_score)
 
     gain_phone = np.zeros(n_samples, dtype=np.float64)
     for idx, ch in enumerate(choices):
@@ -364,14 +401,14 @@ def switch_dominant_mic_pcm(
                 gain_phone[start:end] = start_val + (target_val - start_val) * ramp
 
     gain_watch = 1.0 - gain_phone
-    mixed = np.clip(w_hp * gain_watch + p_hp * gain_phone, -0.98, 0.98)
+    mixed = _soft_clip(w_lvl * gain_watch + p_lvl * gain_phone, knee=0.85, ceiling=0.95)
     return mixed.astype(np.float32), choices
 
 
 class AudioMixer:
     """Orchestrates decoding, quality evaluation, GCC-PHAT sync, and dominant-mic mixing."""
 
-    def __init__(self, min_phone_snr_db: float = 6.0, sync_max_lag_sec: float = 10.0) -> None:
+    def __init__(self, min_phone_snr_db: float = 6.0, sync_max_lag_sec: float = 4.0) -> None:
         self.min_phone_snr_db = min_phone_snr_db
         self.sync_max_lag_sec = sync_max_lag_sec
 

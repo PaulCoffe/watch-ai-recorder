@@ -99,7 +99,10 @@ class SessionProcessor:
                 speakers = []
                 formatted_transcript = transcript_res.text
             else:
-                diarization = await self.diarizer.diarize(mix_result.mix_audio_path)
+                diarization = await self.diarizer.diarize(
+                    mix_result.mix_audio_path,
+                    words=transcript_res.words,
+                )
                 utterances, speakers, formatted_transcript = align_words_with_turns(
                     words=transcript_res.words,
                     turns=diarization.turns,

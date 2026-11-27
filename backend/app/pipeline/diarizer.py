@@ -42,7 +42,11 @@ class BaseDiarizer(ABC):
     """Abstract interface for multi-speaker diarization backends."""
 
     @abstractmethod
-    async def diarize(self, audio_path: Path) -> DiarizationResult:
+    async def diarize(
+        self,
+        audio_path: Path,
+        words: list[WordTiming] | None = None,
+    ) -> DiarizationResult:
         """Return chronological speaker turns (including overlapping turns)."""
 
 
@@ -52,7 +56,11 @@ class MockDiarizer(BaseDiarizer):
     def __init__(self, turns: list[SpeakerTurn] | None = None) -> None:
         self._turns = turns
 
-    async def diarize(self, audio_path: Path) -> DiarizationResult:
+    async def diarize(
+        self,
+        audio_path: Path,
+        words: list[WordTiming] | None = None,
+    ) -> DiarizationResult:
         if not audio_path.exists():
             raise FileNotFoundError(f"Audio file not found: {audio_path}")
         turns = self._turns or [
@@ -119,7 +127,11 @@ class PyannoteDiarizer(BaseDiarizer):
         speakers = list(dict.fromkeys(t.speaker_id for t in raw_turns))
         return DiarizationResult(turns=raw_turns, speakers=speakers, backend_used="pyannote")
 
-    async def diarize(self, audio_path: Path) -> DiarizationResult:
+    async def diarize(
+        self,
+        audio_path: Path,
+        words: list[WordTiming] | None = None,
+    ) -> DiarizationResult:
         async with self._lock:
             if self._pipeline is None:
                 self._pipeline = await asyncio.to_thread(self._load_pipeline_sync)
@@ -319,7 +331,11 @@ class AcousticDiarizer(BaseDiarizer):
         self.min_speakers = min_speakers
         self.max_speakers = max_speakers
 
-    async def diarize(self, audio_path: Path) -> DiarizationResult:
+    async def diarize(
+        self,
+        audio_path: Path,
+        words: list[WordTiming] | None = None,
+    ) -> DiarizationResult:
         pcm = await decode_to_mono_16k(audio_path)
         return await asyncio.to_thread(
             diarize_pcm_acoustic,
@@ -369,8 +385,9 @@ _HAMMING_400 = np.hamming(400)[None, :]
 def compute_kaldi_fbank(
     samples_16k: np.ndarray,
     sample_rate: int = SAMPLE_RATE_HZ,
+    voiced_only: bool = False,
 ) -> np.ndarray:
-    """Compute Kaldi-compatible 80-bin log-mel fbank with per-window CMN (T, 80)."""
+    """Compute Kaldi-compatible 80-bin log-mel fbank with strictly per-window CMN."""
     sig = samples_16k.astype(np.float64) * 32768.0
     frame_len = int(0.025 * sample_rate)  # 400
     hop_len = int(0.010 * sample_rate)  # 160
@@ -383,6 +400,14 @@ def compute_kaldi_fbank(
         idx = np.arange(frame_len)[None, :] + np.arange(n_frames)[:, None] * hop_len
         frames = sig[idx]
 
+    if voiced_only and len(frames) >= 30:
+        raw_frames = frames / 32768.0
+        frame_rms = np.sqrt(np.mean(raw_frames**2, axis=1))
+        peak_win_rms = float(np.max(frame_rms))
+        voiced_mask = frame_rms >= max(0.002, 0.20 * peak_win_rms)
+        if int(np.sum(voiced_mask)) >= 30:
+            frames = frames[voiced_mask]
+
     frames = frames - np.mean(frames, axis=1, keepdims=True)
     preemph = np.empty_like(frames)
     preemph[:, 0] = frames[:, 0] * 0.03
@@ -394,6 +419,62 @@ def compute_kaldi_fbank(
     log_mel = np.log(mel_energies)
     feats = log_mel - np.mean(log_mel, axis=0, keepdims=True)
     return feats.astype(np.float32)
+
+
+def extract_word_guided_windows(
+    words: list[WordTiming],
+    total_samples: int,
+    sample_rate: int = SAMPLE_RATE_HZ,
+    gap_merge_sec: float = 0.6,
+    window_sec: float = 1.8,
+    hop_sec: float = 0.6,
+    min_short_sec: float = 0.8,
+) -> list[tuple[int, int]]:
+    """Build 1.8s/0.6s windows strictly inside merged Whisper word spans."""
+    if not words or total_samples <= 0:
+        return []
+
+    total_sec = total_samples / float(sample_rate)
+    spans: list[list[float]] = []
+    for w in sorted(words, key=lambda x: x.start_sec):
+        w_s = max(0.0, float(w.start_sec))
+        w_e = min(total_sec, max(w_s + 0.05, float(w.end_sec)))
+        if spans and (w_s - spans[-1][1]) < gap_merge_sec:
+            spans[-1][1] = max(spans[-1][1], w_e)
+        else:
+            spans.append([w_s, w_e])
+
+    windows: list[tuple[int, int]] = []
+    for s_sec, e_sec in spans:
+        dur = e_sec - s_sec
+        if dur < window_sec:
+            if dur < min_short_sec:
+                mid = 0.5 * (s_sec + e_sec)
+                s_pad = max(0.0, mid - 0.5 * min_short_sec)
+                e_pad = min(total_sec, s_pad + min_short_sec)
+                s_pad = max(0.0, e_pad - min_short_sec)
+            else:
+                s_pad, e_pad = s_sec, e_sec
+            s_idx = int(round(s_pad * sample_rate))
+            e_idx = min(total_samples, int(round(e_pad * sample_rate)))
+            if e_idx > s_idx:
+                windows.append((s_idx, e_idx))
+        else:
+            pos = s_sec
+            last_end = s_sec
+            while pos + window_sec <= e_sec + 1e-6:
+                s_idx = int(round(pos * sample_rate))
+                e_idx = min(total_samples, int(round((pos + window_sec) * sample_rate)))
+                windows.append((s_idx, e_idx))
+                last_end = pos + window_sec
+                pos += hop_sec
+            if (e_sec - last_end) >= 0.4:
+                s_idx = int(round(max(s_sec, e_sec - window_sec) * sample_rate))
+                e_idx = min(total_samples, int(round(e_sec * sample_rate)))
+                if e_idx > s_idx:
+                    windows.append((s_idx, e_idx))
+
+    return windows
 
 
 def extract_voiced_sliding_windows(
@@ -444,6 +525,49 @@ def extract_voiced_sliding_windows(
     return windows
 
 
+def _merge_tiny_outlier_clusters(
+    windows_sec: list[tuple[float, float]],
+    embeddings: np.ndarray,
+    labels: np.ndarray,
+    min_cluster_sec: float = 1.8,
+    max_merge_cosine_dist: float = 0.78,
+) -> np.ndarray:
+    """Merge tiny (< 1.8s) outlier clusters into nearest cluster when cosine dist < 0.78."""
+    merged = labels.copy()
+    unique_lbls = sorted(set(int(lbl) for lbl in merged))
+    if len(unique_lbls) <= 1:
+        return merged
+
+    durations: dict[int, float] = {lbl: 0.0 for lbl in unique_lbls}
+    centroids: dict[int, np.ndarray] = {}
+    for lbl in unique_lbls:
+        idxs = [i for i, x in enumerate(merged) if int(x) == lbl]
+        durations[lbl] = sum(max(0.0, windows_sec[i][1] - windows_sec[i][0]) for i in idxs)
+        c = np.mean(embeddings[idxs], axis=0)
+        norm = float(np.linalg.norm(c))
+        centroids[lbl] = c / norm if norm > 1e-8 else c
+
+    large_lbls = [lbl for lbl, dur in durations.items() if dur >= min_cluster_sec]
+    if not large_lbls:
+        dominant = max(durations.items(), key=lambda kv: kv[1])[0]
+        large_lbls = [dominant]
+
+    for lbl in unique_lbls:
+        if lbl in large_lbls:
+            continue
+        best_target: int | None = None
+        best_dist = max_merge_cosine_dist
+        for cand in large_lbls:
+            cos_dist = 1.0 - float(np.dot(centroids[lbl], centroids[cand]))
+            if cos_dist < best_dist:
+                best_dist = cos_dist
+                best_target = cand
+        if best_target is not None:
+            merged[merged == lbl] = best_target
+
+    return merged
+
+
 def cluster_speaker_windows(
     windows_sec: list[tuple[float, float]],
     embeddings: np.ndarray,
@@ -472,6 +596,9 @@ def cluster_speaker_windows(
 
     if min_speakers is not None and len(set(labels)) < min(min_speakers, len(windows_sec)):
         labels = fcluster(z_mat, t=min(min_speakers, len(windows_sec)), criterion="maxclust")
+
+    if min_speakers is None:
+        labels = _merge_tiny_outlier_clusters(windows_sec, embeddings, labels)
 
     canonical: dict[int, str] = {}
     turns: list[SpeakerTurn] = []
@@ -521,8 +648,18 @@ class WeSpeakerOnnxDiarizer(BaseDiarizer):
         )
         return ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
 
-    def _run_embeddings_sync(self, session: Any, pcm: np.ndarray) -> DiarizationResult:
-        win_samples = extract_voiced_sliding_windows(pcm, SAMPLE_RATE_HZ)
+    def _run_embeddings_sync(
+        self,
+        session: Any,
+        pcm: np.ndarray,
+        words: list[WordTiming] | None = None,
+    ) -> DiarizationResult:
+        if words:
+            win_samples = extract_word_guided_windows(words, len(pcm), SAMPLE_RATE_HZ)
+        else:
+            win_samples = extract_voiced_sliding_windows(
+                pcm, SAMPLE_RATE_HZ, window_sec=1.8, hop_sec=0.6
+            )
         if not win_samples:
             return DiarizationResult(turns=[], speakers=[], backend_used="wespeaker")
 
@@ -530,7 +667,7 @@ class WeSpeakerOnnxDiarizer(BaseDiarizer):
         embs: list[np.ndarray] = []
         windows_sec: list[tuple[float, float]] = []
         for s_idx, e_idx in win_samples:
-            feats = compute_kaldi_fbank(pcm[s_idx:e_idx], SAMPLE_RATE_HZ)
+            feats = compute_kaldi_fbank(pcm[s_idx:e_idx], SAMPLE_RATE_HZ, voiced_only=True)
             raw_out = session.run(None, {input_name: feats[None, :, :]})[0][0]
             vec = np.asarray(raw_out, dtype=np.float64)
             norm = float(np.linalg.norm(vec))
@@ -546,13 +683,19 @@ class WeSpeakerOnnxDiarizer(BaseDiarizer):
             backend_used="wespeaker",
         )
 
-    async def diarize(self, audio_path: Path) -> DiarizationResult:
+    async def diarize(
+        self,
+        audio_path: Path,
+        words: list[WordTiming] | None = None,
+    ) -> DiarizationResult:
         pcm = await decode_to_mono_16k(audio_path)
         try:
             async with self._lock:
                 if self._session is None:
                     self._session = await asyncio.to_thread(self._load_session_sync)
-            return await asyncio.to_thread(self._run_embeddings_sync, self._session, pcm)
+            return await asyncio.to_thread(
+                self._run_embeddings_sync, self._session, pcm, words
+            )
         except Exception as exc:
             if not self.fallback_to_acoustic:
                 raise

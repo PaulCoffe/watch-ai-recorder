@@ -58,7 +58,7 @@ class Settings(BaseSettings):
     llm_system_prompt: str = ""
 
     min_phone_snr_db: float = 6.0
-    sync_max_lag_sec: float = 10.0
+    sync_max_lag_sec: float = 4.0
     audio_retention_hours: int = 24
 
     obsidian_export_enabled: bool = False

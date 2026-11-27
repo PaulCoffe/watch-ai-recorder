@@ -254,6 +254,37 @@ def test_dominant_mic_switching_prevents_echo_and_doubling() -> None:
     assert set(np.unique(choices)).issubset({0, 1})
 
 
+def test_level_matching_prevents_volume_drop_between_watch_and_phone() -> None:
+    sr = 16000
+    n_half = int(1.5 * sr)
+    t_half = np.arange(n_half, dtype=np.float64) / sr
+    # Watch is 16x louder than phone (0.80 vs 0.05), each dominant in its half
+    watch_loud = np.concatenate(
+        [
+            0.80 * np.sin(2.0 * np.pi * 600.0 * t_half),
+            np.zeros(n_half),
+        ]
+    ).astype(np.float32)
+    phone_quiet = np.concatenate(
+        [
+            np.zeros(n_half),
+            0.05 * np.sin(2.0 * np.pi * 750.0 * t_half),
+        ]
+    ).astype(np.float32)
+
+    mixed, _ = switch_dominant_mic_pcm(
+        watch_loud,
+        phone_quiet,
+        sync_offset_ms=0.0,
+        sample_rate=sr,
+        default_phone=False,
+    )
+    rms_first = float(np.sqrt(np.mean(mixed[: int(1.0 * sr)] ** 2)))
+    rms_second = float(np.sqrt(np.mean(mixed[-int(1.0 * sr) :] ** 2)))
+    # After level-matching, watch half and phone half are within 2x (no 16x drop!)
+    assert 0.5 < (rms_first / max(rms_second, 1e-6)) < 2.0
+
+
 def test_gcc_phat_resilient_to_20x_amplitude_burst_and_uncorrelated_noise() -> None:
     sr = 16000
     base_watch = generate_speech_band_signal(

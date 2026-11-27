@@ -12,8 +12,10 @@ from app.pipeline.diarizer import (
     WeSpeakerOnnxDiarizer,
     align_words_with_turns,
     build_diarizer,
+    cluster_speaker_windows,
     compute_kaldi_fbank,
     diarize_pcm_acoustic,
+    extract_word_guided_windows,
 )
 from app.pipeline.transcriber import WordTiming
 from tests.conftest import write_wav_file
@@ -167,6 +169,44 @@ def test_kaldi_fbank_and_wespeaker_onnx_clustering(tmp_path: Path) -> None:
     ]
     utterances, _, _ = align_words_with_turns(words, res.turns, overlap_min_sec=0.15)
     assert any(u.is_overlap and "interrupt" in u.text for u in utterances)
+
+
+def test_word_guided_windows_skip_pauses_and_merge_tiny_outliers(tmp_path: Path) -> None:
+    sr = 16000
+    # Spoken [0.0..1.5s], noisy/rustle pause [1.5..3.5s] with NO words, spoken [3.5..5.5s]
+    pcm = np.concatenate(
+        [
+            _synth_voice(1.5, (140.0, 500.0, 1200.0), sr),
+            np.random.default_rng(1).normal(0.0, 0.08, size=int(2.0 * sr)).astype(np.float32),
+            _synth_voice(2.0, (140.0, 500.0, 1200.0), sr),
+        ]
+    )
+    words = [
+        WordTiming("Hello", 0.1, 0.7),
+        WordTiming("there", 0.8, 1.4),
+        WordTiming("Yes", 3.6, 4.4),
+        WordTiming("agreed", 4.5, 5.4),
+    ]
+    win_samples = extract_word_guided_windows(words, len(pcm), sr)
+    assert len(win_samples) >= 2
+    # Every extracted window must stay inside word spans, never inside [1.5s, 3.5s] pause
+    for s_idx, e_idx in win_samples:
+        s_sec, e_sec = s_idx / sr, e_idx / sr
+        assert not (s_sec >= 1.5 and e_sec <= 3.5)
+
+    # Tiny < 1.8s outlier cluster within cosine distance < 0.78 merges into dominant speaker
+    base = np.zeros(256, dtype=np.float64)
+    base[0] = 1.0
+    outlier = np.zeros(256, dtype=np.float64)
+    outlier[0] = 0.65
+    outlier[1] = np.sqrt(1.0 - 0.65**2)  # cosine distance = 0.35 (< 0.78)
+    embs = np.vstack([base, base, outlier])
+    merged_res = cluster_speaker_windows(
+        windows_sec=[(0.0, 1.8), (1.8, 3.6), (3.6, 4.5)],
+        embeddings=embs,
+        distance_threshold=0.25,  # forces outlier into separate cluster initially
+    )
+    assert merged_res.speakers == ["SPEAKER_00"]
 
 
 def test_acoustic_diarizer_keeps_single_speaker_across_mic_tilt() -> None:

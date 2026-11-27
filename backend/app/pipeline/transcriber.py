@@ -129,7 +129,7 @@ class FasterWhisperTranscriber(BaseTranscriber):
                 "-i",
                 str(audio_path),
                 "-af",
-                "highpass=f=80,dynaudnorm=f=150:g=11:p=0.9:m=20",
+                "highpass=f=80,dynaudnorm=f=250:g=15:p=0.9:m=6",
                 "-ac",
                 "1",
                 "-ar",
