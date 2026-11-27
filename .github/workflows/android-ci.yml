@@ -66,36 +66,54 @@ jobs:
       - name: Build Wear and Mobile debug APKs
         run: gradle :wear:assembleDebug :mobile:assembleDebug --stacktrace
 
+      - name: Build Wear and Mobile release APKs (R8)
+        run: gradle :wear:assembleRelease :mobile:assembleRelease --stacktrace
+
       - name: Package APKs and verify shared signing certificate
         run: |
           mkdir -p dist
 
-          WEAR_APK=$(find wear/build/outputs/apk/debug -maxdepth 1 -name '*-debug.apk' | head -n 1)
-          MOBILE_APK=$(find mobile/build/outputs/apk/debug -maxdepth 1 -name '*-debug.apk' | head -n 1)
+          WEAR_DEBUG_APK=$(find wear/build/outputs/apk/debug -maxdepth 1 -name '*-debug.apk' | head -n 1)
+          MOBILE_DEBUG_APK=$(find mobile/build/outputs/apk/debug -maxdepth 1 -name '*-debug.apk' | head -n 1)
+          WEAR_RELEASE_APK=$(find wear/build/outputs/apk/release -maxdepth 1 -name '*-release.apk' ! -name '*-unsigned.apk' | head -n 1)
+          MOBILE_RELEASE_APK=$(find mobile/build/outputs/apk/release -maxdepth 1 -name '*-release.apk' ! -name '*-unsigned.apk' | head -n 1)
 
-          if [ -z "$WEAR_APK" ] || [ ! -f "$WEAR_APK" ]; then
-            echo "ERROR: Wear debug APK not found"
-            exit 1
-          fi
-          if [ -z "$MOBILE_APK" ] || [ ! -f "$MOBILE_APK" ]; then
-            echo "ERROR: Mobile debug APK not found"
-            exit 1
-          fi
+          for apk_var in WEAR_DEBUG_APK MOBILE_DEBUG_APK WEAR_RELEASE_APK MOBILE_RELEASE_APK; do
+            apk_path="${!apk_var}"
+            if [ -z "$apk_path" ] || [ ! -f "$apk_path" ]; then
+              echo "ERROR: $apk_var not found ($apk_path)"
+              exit 1
+            fi
+          done
 
-          cp "$WEAR_APK" dist/watch-ai-recorder-wear-debug.apk
-          cp "$MOBILE_APK" dist/watch-ai-recorder-mobile-debug.apk
+          cp "$WEAR_DEBUG_APK" dist/watch-ai-recorder-wear-debug.apk
+          cp "$MOBILE_DEBUG_APK" dist/watch-ai-recorder-mobile-debug.apk
+          cp "$WEAR_RELEASE_APK" dist/watch-ai-recorder-wear-release.apk
+          cp "$MOBILE_RELEASE_APK" dist/watch-ai-recorder-mobile-release.apk
 
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           APKSIGNER=$(find "$SDK_ROOT/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1 || true)
-          if [ -n "$APKSIGNER" ]; then
-            WEAR_CERT=$("$APKSIGNER" verify --print-certs dist/watch-ai-recorder-wear-debug.apk | grep "SHA-256 digest:" | head -n 1)
-            MOBILE_CERT=$("$APKSIGNER" verify --print-certs dist/watch-ai-recorder-mobile-debug.apk | grep "SHA-256 digest:" | head -n 1)
-            echo "Wear cert:   $WEAR_CERT"
-            echo "Mobile cert: $MOBILE_CERT"
-            if [ -z "$WEAR_CERT" ] || [ "$WEAR_CERT" != "$MOBILE_CERT" ]; then
-              echo "ERROR: Wear and Mobile APKs do not share the identical signing certificate!"
-              exit 1
-            fi
+          if [ -z "$APKSIGNER" ]; then
+            echo "ERROR: apksigner not found under $SDK_ROOT/build-tools"
+            exit 1
+          fi
+
+          WEAR_DEBUG_CERT=$("$APKSIGNER" verify --print-certs dist/watch-ai-recorder-wear-debug.apk | grep "SHA-256 digest:" | head -n 1)
+          MOBILE_DEBUG_CERT=$("$APKSIGNER" verify --print-certs dist/watch-ai-recorder-mobile-debug.apk | grep "SHA-256 digest:" | head -n 1)
+          WEAR_RELEASE_CERT=$("$APKSIGNER" verify --print-certs dist/watch-ai-recorder-wear-release.apk | grep "SHA-256 digest:" | head -n 1)
+          MOBILE_RELEASE_CERT=$("$APKSIGNER" verify --print-certs dist/watch-ai-recorder-mobile-release.apk | grep "SHA-256 digest:" | head -n 1)
+
+          echo "Wear debug cert:    $WEAR_DEBUG_CERT"
+          echo "Mobile debug cert:  $MOBILE_DEBUG_CERT"
+          echo "Wear release cert:  $WEAR_RELEASE_CERT"
+          echo "Mobile release cert:$MOBILE_RELEASE_CERT"
+
+          if [ -z "$WEAR_RELEASE_CERT" ] || \
+             [ "$WEAR_DEBUG_CERT" != "$MOBILE_DEBUG_CERT" ] || \
+             [ "$WEAR_RELEASE_CERT" != "$MOBILE_RELEASE_CERT" ] || \
+             [ "$WEAR_DEBUG_CERT" != "$WEAR_RELEASE_CERT" ]; then
+            echo "ERROR: Wear and Mobile APKs do not share the identical signing certificate!"
+            exit 1
           fi
 
           ls -lh dist/
@@ -107,6 +125,16 @@ jobs:
           path: |
             dist/watch-ai-recorder-wear-debug.apk
             dist/watch-ai-recorder-mobile-debug.apk
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Upload release APKs (R8)
+        uses: actions/upload-artifact@v4
+        with:
+          name: watch-ai-recorder-release-apks
+          path: |
+            dist/watch-ai-recorder-wear-release.apk
+            dist/watch-ai-recorder-mobile-release.apk
           retention-days: 30
           if-no-files-found: error
 
@@ -130,7 +158,13 @@ jobs:
       contents: write
 
     steps:
-      - name: Download built APKs
+      - name: Download release APKs
+        uses: actions/download-artifact@v4
+        with:
+          name: watch-ai-recorder-release-apks
+          path: dist
+
+      - name: Download debug APKs
         uses: actions/download-artifact@v4
         with:
           name: watch-ai-recorder-debug-apks
@@ -140,6 +174,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
+            dist/watch-ai-recorder-wear-release.apk
+            dist/watch-ai-recorder-mobile-release.apk
             dist/watch-ai-recorder-wear-debug.apk
             dist/watch-ai-recorder-mobile-debug.apk
           generate_release_notes: true

@@ -116,7 +116,7 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (!hasMicPermission || !hasNotifPermission || initialOnboardingHighlight) {
-                item {
+                item(key = "permissions") {
                     Chip(
                         modifier = Modifier.fillMaxWidth(),
                         onClick = { permissionLauncher.launch(SettingsActivity.requiredPermissions()) },
@@ -141,7 +141,7 @@ fun SettingsScreen(
                 }
             }
 
-            item {
+            item(key = "record_toggle") {
                 Chip(
                     modifier = Modifier.fillMaxWidth(),
                     enabled = hasMicPermission,
@@ -167,7 +167,7 @@ fun SettingsScreen(
                 )
             }
 
-            item {
+            item(key = "pending_sync") {
                 Chip(
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
@@ -185,7 +185,7 @@ fun SettingsScreen(
             }
 
             uiState.lastAck?.let { ack ->
-                item {
+                item(key = "last_ack") {
                     val ackForRu = when (ack.ackFor) {
                         "start" -> "старт"
                         "stop" -> "стоп"
@@ -209,7 +209,7 @@ fun SettingsScreen(
             }
 
             uiState.lastError?.let { errorText ->
-                item {
+                item(key = "last_error") {
                     Text(
                         text = "Ошибка: $errorText",
                         style = MaterialTheme.typography.caption2,
@@ -219,11 +219,20 @@ fun SettingsScreen(
                 }
             }
 
-            item {
+            item(key = "wifi_fallback_toggle") {
                 ToggleChip(
                     modifier = Modifier.fillMaxWidth(),
                     checked = fallbackEnabled,
-                    onCheckedChange = { fallbackEnabled = it },
+                    onCheckedChange = { enabled ->
+                        fallbackEnabled = enabled
+                        scope.launch {
+                            app.settingsRepository.updateSettings(
+                                serverUrl = serverUrl,
+                                apiToken = apiToken,
+                                standaloneFallbackEnabled = enabled,
+                            )
+                        }
+                    },
                     label = { Text("Резерв по Wi-Fi") },
                     secondaryLabel = { Text("Загрузка без телефона") },
                     toggleControl = {
@@ -235,44 +244,46 @@ fun SettingsScreen(
                 )
             }
 
-            item {
-                WearTextInputCard(
-                    title = "URL сервера",
-                    value = serverUrl,
-                    placeholder = "https://recorder.example.com",
-                    keyboardType = KeyboardType.Uri,
-                    isSecret = false,
-                    onValueChange = { serverUrl = it },
-                )
-            }
+            if (fallbackEnabled) {
+                item(key = "server_url") {
+                    WearTextInputCard(
+                        title = "URL сервера",
+                        value = serverUrl,
+                        placeholder = "https://recorder.example.com",
+                        keyboardType = KeyboardType.Uri,
+                        isSecret = false,
+                        onValueChange = { serverUrl = it },
+                    )
+                }
 
-            item {
-                WearTextInputCard(
-                    title = "Токен (Bearer)",
-                    value = apiToken,
-                    placeholder = "Необязательно",
-                    keyboardType = KeyboardType.Password,
-                    isSecret = true,
-                    onValueChange = { apiToken = it },
-                )
-            }
+                item(key = "api_token") {
+                    WearTextInputCard(
+                        title = "Токен (Bearer)",
+                        value = apiToken,
+                        placeholder = "Необязательно",
+                        keyboardType = KeyboardType.Password,
+                        isSecret = true,
+                        onValueChange = { apiToken = it },
+                    )
+                }
 
-            item {
-                Chip(
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        scope.launch {
-                            app.settingsRepository.updateSettings(
-                                serverUrl = serverUrl,
-                                apiToken = apiToken,
-                                standaloneFallbackEnabled = fallbackEnabled,
-                            )
-                            statusBanner = "Настройки сохранены"
-                        }
-                    },
-                    colors = ChipDefaults.primaryChipColors(),
-                    label = { Text("Сохранить") },
-                )
+                item(key = "save_settings") {
+                    Chip(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            scope.launch {
+                                app.settingsRepository.updateSettings(
+                                    serverUrl = serverUrl,
+                                    apiToken = apiToken,
+                                    standaloneFallbackEnabled = true,
+                                )
+                                statusBanner = "Настройки сохранены"
+                            }
+                        },
+                        colors = ChipDefaults.primaryChipColors(),
+                        label = { Text("Сохранить") },
+                    )
+                }
             }
         }
     }
