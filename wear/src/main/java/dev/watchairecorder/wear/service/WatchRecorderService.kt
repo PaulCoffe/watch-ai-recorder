@@ -95,7 +95,7 @@ class WatchRecorderService : LifecycleService() {
             releaseWakeLock()
             outputFile.delete()
             app.stateManager.markStopped()
-            app.stateManager.setError(e.message ?: "Failed to start recording")
+            app.stateManager.setError(e.message ?: "Не удалось начать запись")
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
         }

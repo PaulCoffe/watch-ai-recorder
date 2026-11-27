@@ -64,7 +64,7 @@ class MicTriggerActivity : ComponentActivity() {
                             status = "error",
                             phoneRecording = false,
                             inPocket = false,
-                            errorMessage = "Missing RECORD_AUDIO permission on phone",
+                            errorMessage = "Нет разрешения на микрофон (RECORD_AUDIO)",
                         ),
                     )
                 }

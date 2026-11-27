@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Watch AI Rec</string>
-    <string name="settings_label">Rec Settings</string>
-    <string name="notification_channel_name">Audio Recording</string>
-    <string name="notification_channel_desc">Shows ongoing audio recording status</string>
-    <string name="notification_title_recording">Recording active</string>
-    <string name="notification_text_recording">Tap to view status or stop</string>
-    <string name="action_stop">Stop</string>
+    <string name="app_name">Watch AI</string>
+    <string name="settings_label">Настройки Watch AI</string>
+    <string name="notification_channel_name">Запись аудио</string>
+    <string name="notification_channel_desc">Показывает статус активной записи</string>
+    <string name="notification_title_recording">Идёт запись...</string>
+    <string name="notification_text_recording">Нажмите дважды кнопку для остановки</string>
+    <string name="action_stop">Остановить</string>
 </resources>

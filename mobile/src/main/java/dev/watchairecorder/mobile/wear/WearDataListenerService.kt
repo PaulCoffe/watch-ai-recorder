@@ -129,7 +129,7 @@ class WearDataListenerService : WearableListenerService() {
                         status = if (fallbackStarted) "ok" else "error",
                         phoneRecording = fallbackStarted,
                         inPocket = false,
-                        errorMessage = if (fallbackStarted) null else "Grant Display over other apps for background mic",
+                        errorMessage = if (fallbackStarted) null else "Выдайте разрешение «Поверх других окон» для фонового дуэта",
                     ),
                 )
             }

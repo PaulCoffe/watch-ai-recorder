@@ -87,7 +87,7 @@ class RecordingStateManager {
         _state.update {
             it.copy(
                 lastAck = ack,
-                lastError = if (ack.status == "error") ack.errorMessage ?: "Phone error" else it.lastError,
+                lastError = if (ack.status == "error") ack.errorMessage ?: "Ошибка на телефоне" else it.lastError,
             )
         }
     }

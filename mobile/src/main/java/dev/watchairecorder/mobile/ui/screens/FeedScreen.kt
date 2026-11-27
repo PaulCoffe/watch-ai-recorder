@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Mic
@@ -33,24 +35,27 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -86,9 +91,18 @@ fun FeedScreen(
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                title = { Text("Watch AI Recorder") },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                ),
+                title = {
+                    Text(
+                        text = "Лента записей",
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                },
                 actions = {
                     if (isSyncing) {
                         CircularProgressIndicator(
@@ -99,11 +113,11 @@ fun FeedScreen(
                         )
                     } else {
                         IconButton(onClick = { viewModel.refreshAll() }) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Sync sessions")
+                            Icon(Icons.Default.Refresh, contentDescription = "Синхронизировать")
                         }
                     }
                     IconButton(onClick = onSettingsClick) {
-                        Icon(Icons.Default.Settings, contentDescription = "Settings")
+                        Icon(Icons.Default.Settings, contentDescription = "Настройки")
                     }
                 },
             )
@@ -115,7 +129,7 @@ fun FeedScreen(
                     containerColor = MaterialTheme.colorScheme.errorContainer,
                     contentColor = MaterialTheme.colorScheme.onErrorContainer,
                     icon = { Icon(Icons.Default.Stop, contentDescription = null) },
-                    text = { Text("Stop Mic") },
+                    text = { Text("Остановить") },
                 )
             } else {
                 ExtendedFloatingActionButton(
@@ -130,8 +144,10 @@ fun FeedScreen(
                             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         }
                     },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
                     icon = { Icon(Icons.Default.Mic, contentDescription = null) },
-                    text = { Text("Phone Note") },
+                    text = { Text("Заметка") },
                 )
             }
         },
@@ -146,6 +162,7 @@ fun FeedScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.errorContainer,
                     ),
@@ -159,15 +176,15 @@ fun FeedScreen(
                     ) {
                         Text(
                             text = if (activeRecording?.isStandalonePhone == true) {
-                                "Recording phone note..."
+                                "Идёт запись заметки с телефона..."
                             } else {
-                                "Duet companion recording active..."
+                                "Активна дуэтная запись вместе с часами..."
                             },
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onErrorContainer,
                         )
                         TextButton(onClick = { viewModel.stopActivePhoneRecording() }) {
-                            Text("Stop")
+                            Text("Стоп")
                         }
                     }
                 }
@@ -178,6 +195,7 @@ fun FeedScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.secondaryContainer,
                     ),
@@ -190,12 +208,13 @@ fun FeedScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = "Configure ${settings.connectionMode.label} to sync AI notes",
+                            text = "Настройте «${settings.connectionMode.label}» для AI-обработки",
                             style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.weight(1f),
                         )
                         TextButton(onClick = onSettingsClick) {
-                            Text("Setup")
+                            Text("Открыть")
                         }
                     }
                 }
@@ -206,6 +225,7 @@ fun FeedScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                     ),
@@ -220,10 +240,11 @@ fun FeedScreen(
                         Text(
                             text = statusBanner.orEmpty(),
                             style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
                             modifier = Modifier.weight(1f),
                         )
                         TextButton(onClick = { viewModel.dismissBanner() }) {
-                            Text("Dismiss")
+                            Text("Скрыть")
                         }
                     }
                 }
@@ -235,12 +256,18 @@ fun FeedScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp),
-                placeholder = { Text("Search titles, transcripts, tags...") },
+                shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                ),
+                placeholder = { Text("Поиск по заголовкам, репликам, тегам...") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
                         IconButton(onClick = { viewModel.updateSearchQuery("") }) {
-                            Icon(Icons.Default.Clear, contentDescription = "Clear search")
+                            Icon(Icons.Default.Clear, contentDescription = "Очистить поиск")
                         }
                     }
                 },
@@ -258,18 +285,19 @@ fun FeedScreen(
                         Icon(
                             imageVector = Icons.Default.Watch,
                             contentDescription = null,
-                            modifier = Modifier.size(48.dp),
-                            tint = MaterialTheme.colorScheme.outline,
+                            modifier = Modifier.size(52.dp),
+                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
                         )
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(14.dp))
                         Text(
                             text = if (searchQuery.isBlank()) {
-                                "No recordings yet.\nStart from your Galaxy Watch or tap Phone Note."
+                                "Записей пока нет.\nНачните запись на Galaxy Watch или нажмите «Заметка»."
                             } else {
-                                "No sessions match \"$searchQuery\"."
+                                "По запросу «$searchQuery» ничего не найдено."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
                         )
                     }
                 }
@@ -315,19 +343,24 @@ private fun SessionCard(
     val timeStr = formatTime(session.startedAtMs)
     val durationStr = formatDuration(session.durationSec)
 
-    ElevatedCard(
+    OutlinedCard(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.outlinedCardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(modifier = Modifier.padding(16.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = session.title?.takeIf { it.isNotBlank() } ?: "Recording • $timeStr",
+                    text = session.title?.takeIf { it.isNotBlank() } ?: "Запись • $timeStr",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -342,11 +375,11 @@ private fun SessionCard(
                 )
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 BadgeChip(
                     text = sourceLabel(session.sourceType),
@@ -357,20 +390,19 @@ private fun SessionCard(
                     isError = session.syncStatus == "failed" || session.status == "failed",
                 )
                 if (session.inPocket) {
-                    BadgeChip(text = "In Pocket")
+                    BadgeChip(text = "В кармане")
                 }
                 if (session.speakersCount > 0) {
-                    val label = if (session.speakersCount == 1) "1 Speaker" else "${session.speakersCount} Speakers"
-                    BadgeChip(text = label)
+                    BadgeChip(text = formatSpeakersCount(session.speakersCount))
                 }
                 if (item.tasks.isNotEmpty()) {
                     val doneCount = item.tasks.count { it.done }
-                    BadgeChip(text = "Tasks $doneCount/${item.tasks.size}")
+                    BadgeChip(text = "Задачи $doneCount/${item.tasks.size}")
                 }
             }
 
             if (!session.summary.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 Text(
                     text = session.summary,
                     style = MaterialTheme.typography.bodyMedium,
@@ -379,7 +411,7 @@ private fun SessionCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             } else if (!session.errorMessage.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 Text(
                     text = session.errorMessage,
                     style = MaterialTheme.typography.bodySmall,
@@ -425,34 +457,47 @@ private fun BadgeChip(
     }
     Surface(
         color = bgColor,
-        shape = MaterialTheme.shapes.small,
+        shape = RoundedCornerShape(8.dp),
     ) {
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
             color = fgColor,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
         )
     }
 }
 
 internal fun sourceLabel(sourceType: String): String = when (sourceType) {
-    "duet" -> "Duet"
-    "watch_only" -> "Watch"
-    "phone_only" -> "Phone"
+    "duet" -> "Дуэт"
+    "watch_only" -> "Только часы"
+    "phone_only" -> "Телефон"
     else -> sourceType.replaceFirstChar { it.uppercase() }
 }
 
 internal fun statusLabel(status: String, syncStatus: String): String = when {
-    syncStatus == "uploading" -> "Uploading"
-    syncStatus == "failed" || status == "failed" -> "Failed"
-    syncStatus == "pending_upload" -> "Pending Upload"
-    status == "completed" -> "Ready"
-    status == "filtered_noise" -> "Filtered Noise"
-    status == "processing" -> "Processing"
-    status == "queued" -> "Queued"
-    status == "recording" -> "Recording"
+    syncStatus == "uploading" -> "Отправляется"
+    syncStatus == "failed" || status == "failed" -> "Ошибка"
+    syncStatus == "pending_upload" -> "Ожидает отправки"
+    status == "completed" -> "Синхронизировано"
+    status == "filtered_noise" -> "Шум / тишина"
+    status == "processing" -> "Обработка"
+    status == "queued" -> "В очереди"
+    status == "recording" -> "Идёт запись"
     else -> status
+}
+
+internal fun formatSpeakersCount(count: Int): String {
+    val mod100 = count % 100
+    val mod10 = count % 10
+    val word = when {
+        mod100 in 11..14 -> "спикеров"
+        mod10 == 1 -> "спикер"
+        mod10 in 2..4 -> "спикера"
+        else -> "спикеров"
+    }
+    return "$count $word"
 }
 
 internal fun formatDuration(durationSec: Double): String {
@@ -463,6 +508,6 @@ internal fun formatDuration(durationSec: Double): String {
 }
 
 internal fun formatTime(epochMs: Long): String {
-    val formatter = DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
+    val formatter = DateTimeFormatter.ofPattern("HH:mm", Locale.forLanguageTag("ru"))
     return Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).format(formatter)
 }

@@ -35,7 +35,7 @@ class UploadWorker(
             dao.upsertSession(
                 session.copy(
                     syncStatus = "failed",
-                    errorMessage = "Configure ${settings.connectionMode.label} in Settings first",
+                    errorMessage = "Сначала настройте режим «${settings.connectionMode.label}»",
                     updatedAtMs = System.currentTimeMillis(),
                 ),
             )
@@ -49,7 +49,7 @@ class UploadWorker(
             dao.upsertSession(
                 session.copy(
                     syncStatus = "failed",
-                    errorMessage = "No local audio files found for upload",
+                    errorMessage = "Локальные аудиофайлы для отправки не найдены",
                     updatedAtMs = System.currentTimeMillis(),
                 ),
             )
@@ -144,7 +144,7 @@ class UploadWorker(
             dao.upsertSession(
                 latest.copy(
                     syncStatus = if (retry) "pending_upload" else "failed",
-                    errorMessage = e.message ?: "Network I/O error",
+                    errorMessage = e.message ?: "Ошибка сети",
                     updatedAtMs = System.currentTimeMillis(),
                 ),
             )
@@ -155,7 +155,7 @@ class UploadWorker(
             dao.upsertSession(
                 latest.copy(
                     syncStatus = "failed",
-                    errorMessage = e.message ?: "Upload failed",
+                    errorMessage = e.message ?: "Ошибка загрузки",
                     updatedAtMs = System.currentTimeMillis(),
                 ),
             )

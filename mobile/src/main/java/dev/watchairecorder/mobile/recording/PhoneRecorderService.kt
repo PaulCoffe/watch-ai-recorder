@@ -249,14 +249,14 @@ class PhoneRecorderService : LifecycleService() {
         )
 
         val title = if (standalone) {
-            "Phone Recording Active"
+            "Запись с телефона"
         } else {
-            "Duet Recording Active"
+            "Дуэтная запись активна"
         }
         val text = if (standalone) {
-            "Capturing phone microphone (48 kHz AAC)"
+            "Запись с микрофона телефона (48 кГц AAC)"
         } else {
-            "Recording companion track alongside watch"
+            "Параллельная запись вместе с часами"
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
@@ -265,7 +265,7 @@ class PhoneRecorderService : LifecycleService() {
             .setContentText(text)
             .setOngoing(true)
             .setContentIntent(openIntent)
-            .addAction(android.R.drawable.ic_media_pause, "Stop", stopIntent)
+            .addAction(android.R.drawable.ic_media_pause, "Остановить", stopIntent)
             .build()
     }
 

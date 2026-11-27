@@ -1,9 +1,9 @@
 package dev.watchairecorder.mobile.data.settings
 
 enum class ConnectionMode(val label: String) {
-    SELF_HOSTED("Self-Hosted Server"),
-    BYOK_OPENAI("BYOK (OpenAI / Compatible)"),
-    WEBHOOK("Universal Webhook"),
+    SELF_HOSTED("Свой сервер (Self-Hosted)"),
+    BYOK_OPENAI("Свой API-ключ (BYOK)"),
+    WEBHOOK("Webhook"),
 }
 
 enum class ByokProvider(
@@ -31,7 +31,7 @@ enum class ByokProvider(
         defaultLlmModel = "gemini-2.5-flash",
     ),
     OPENAI_COMPATIBLE(
-        label = "OpenAI-Compatible",
+        label = "OpenAI-совместимый",
         defaultBaseUrl = "https://api.openai.com/v1",
         defaultSttModel = "whisper-1",
         defaultLlmModel = "gpt-4o-mini",
@@ -39,9 +39,9 @@ enum class ByokProvider(
 }
 
 enum class RecordingMode(val label: String, val wireValue: String) {
-    AUTO("Auto (Smart Pocket Check)", "auto"),
-    WATCH_ONLY("Watch Only", "watch_only"),
-    ALWAYS_DUET("Always Duet", "always_duet");
+    AUTO("Авто (умная проверка кармана)", "auto"),
+    WATCH_ONLY("Только часы", "watch_only"),
+    ALWAYS_DUET("Всегда дуэт", "always_duet");
 
     companion object {
         fun fromWireValue(value: String?): RecordingMode =

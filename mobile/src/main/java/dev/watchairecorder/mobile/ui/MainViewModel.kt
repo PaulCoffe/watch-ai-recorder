@@ -64,7 +64,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _healthCheckStatus = MutableStateFlow<String?>(null)
     val healthCheckStatus: StateFlow<String?> = _healthCheckStatus.asStateFlow()
 
-    private val _watchNodeStatus = MutableStateFlow("Not checked")
+    private val _watchNodeStatus = MutableStateFlow("Не проверялось")
     val watchNodeStatus: StateFlow<String> = _watchNodeStatus.asStateFlow()
 
     val settings: StateFlow<ConnectionSettings> = app.settingsRepository.settings
@@ -155,7 +155,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             } catch (e: Exception) {
-                _statusBanner.value = "Sync failed: ${e.message}"
+                _statusBanner.value = "Ошибка синхронизации: ${e.message}"
             } finally {
                 _isSyncing.value = false
             }
@@ -195,7 +195,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             dao.upsertSession(existing.copy(status = "queued", updatedAtMs = System.currentTimeMillis()))
                         }
                     }.onFailure { err ->
-                        _statusBanner.value = "Reprocess failed: ${err.message}"
+                        _statusBanner.value = "Ошибка повторной обработки: ${err.message}"
                     }
                 }
                 ConnectionMode.BYOK_OPENAI, ConnectionMode.WEBHOOK -> {
@@ -269,7 +269,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     app.selfHostedClient.persistDetail(updatedRemote, dao)
                 }.onFailure { err ->
-                    _statusBanner.value = "Saved locally; server rename failed: ${err.message}"
+                    _statusBanner.value = "Сохранено локально; не удалось обновить на сервере: ${err.message}"
                 }
             }
         }
@@ -290,17 +290,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val cfg = app.settingsRepository.settings.first()
             if (!ConnectionSettings.isValidHttpUrl(cfg.normalizedServerUrl())) {
-                _healthCheckStatus.value = "Enter a valid http:// or https:// server URL"
+                _healthCheckStatus.value = "Введите корректный URL (http:// или https://)"
                 return@launch
             }
-            _healthCheckStatus.value = "Testing..."
+            _healthCheckStatus.value = "Проверка..."
             val result = app.selfHostedClient.testHealth(cfg.normalizedServerUrl(), cfg.bearerToken)
             _healthCheckStatus.value = result.fold(
                 onSuccess = { health ->
-                    "Connected: ${health.status} (v${health.version}, Whisper=${health.whisperBackend}, LLM=${health.llmBackend})"
+                    val diarizer = health.diarizationBackend.ifBlank { "auto" }
+                    "Подключено: ${health.status} (v${health.version}, Whisper=${health.whisperBackend}, Спикеры=$diarizer, LLM=${health.llmBackend})"
                 },
                 onFailure = { err ->
-                    "Connection failed: ${err.message}"
+                    "Ошибка подключения: ${err.message}"
                 },
             )
         }
@@ -308,26 +309,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun checkWatchConnection() {
         viewModelScope.launch(Dispatchers.IO) {
-            _watchNodeStatus.value = "Checking..."
+            _watchNodeStatus.value = "Проверка..."
             runCatching {
                 val capInfo = Wearable.getCapabilityClient(app)
                     .getCapability(WatchPaths.CAPABILITY_WATCH, CapabilityClient.FILTER_REACHABLE)
                     .await()
                 val capableNodes = capInfo.nodes
                 if (capableNodes.isNotEmpty()) {
-                    "Watch ready: ${capableNodes.joinToString { it.displayName }}"
+                    "Часы готовы: ${capableNodes.joinToString { it.displayName }}"
                 } else {
                     val connected = Wearable.getNodeClient(app).connectedNodes.await()
                     if (connected.isNotEmpty()) {
-                        "Connected node (no watch app capability): ${connected.joinToString { it.displayName }}"
+                        "Устройство подключено (приложение Watch AI не найдено): ${connected.joinToString { it.displayName }}"
                     } else {
-                        "No Wear OS watch connected"
+                        "Часы Wear OS не подключены"
                     }
                 }
             }.onSuccess { msg ->
                 _watchNodeStatus.value = msg
             }.onFailure { err ->
-                _watchNodeStatus.value = "Wearable API error: ${err.message}"
+                _watchNodeStatus.value = "Ошибка Wearable API: ${err.message}"
             }
         }
     }
@@ -336,7 +337,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val zone = ZoneId.systemDefault()
         val today = LocalDate.now(zone)
         val yesterday = today.minusDays(1)
-        val formatter = DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.getDefault())
+        val ruLocale = Locale.forLanguageTag("ru")
+        val formatter = DateTimeFormatter.ofPattern("d MMM yyyy, EEE", ruLocale)
 
         return list
             .groupBy { item ->
@@ -345,8 +347,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .toSortedMap(compareByDescending { it })
             .map { (date, items) ->
                 val label = when (date) {
-                    today -> "Today"
-                    yesterday -> "Yesterday"
+                    today -> "Сегодня"
+                    yesterday -> "Вчера"
                     else -> date.format(formatter)
                 }
                 DaySessionGroup(

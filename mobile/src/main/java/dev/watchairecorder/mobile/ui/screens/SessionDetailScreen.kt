@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -40,7 +41,9 @@ import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
@@ -51,6 +54,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -71,17 +75,19 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.watchairecorder.mobile.data.local.SessionEntity
 import dev.watchairecorder.mobile.data.settings.ConnectionMode
 import dev.watchairecorder.mobile.data.settings.ConnectionSettings
+import dev.watchairecorder.mobile.data.settings.RecordingMode
 import dev.watchairecorder.mobile.network.DiarizationHelper
 import dev.watchairecorder.mobile.network.SpeakerInfoDto
 import dev.watchairecorder.mobile.network.TranscriptUtteranceDto
 import dev.watchairecorder.mobile.ui.MainViewModel
 import kotlinx.coroutines.delay
 import java.io.File
+import java.util.Locale
 
 private enum class AudioTrackOption(val key: String, val label: String) {
-    MIX("mix", "Final Mix"),
-    WATCH("watch", "Watch"),
-    PHONE("phone", "Phone"),
+    MIX("mix", "Итоговый микс"),
+    WATCH("watch", "Часы"),
+    PHONE("phone", "Телефон"),
 }
 
 private data class SeekRequest(
@@ -90,12 +96,12 @@ private data class SeekRequest(
 )
 
 private val SpeakerPalette = listOf(
-    Color(0xFF1565C0),
-    Color(0xFF00796B),
-    Color(0xFF6A1B9A),
-    Color(0xFFC62828),
-    Color(0xFFEF6C00),
-    Color(0xFF2E7D32),
+    Color(0xFF38BDF8),
+    Color(0xFF34D399),
+    Color(0xFFA78BFA),
+    Color(0xFFF472B6),
+    Color(0xFFFBBF24),
+    Color(0xFF60A5FA),
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -123,26 +129,30 @@ fun SessionDetailScreen(
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                ),
                 title = {
                     Text(
                         text = sessionWithTasks?.session?.title?.takeIf { it.isNotBlank() }
-                            ?: "Session Details",
+                            ?: "Детали записи",
                         maxLines = 1,
                     )
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад")
                     }
                 },
                 actions = {
                     IconButton(onClick = { viewModel.reprocessSession(sessionId) }) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Reprocess")
+                        Icon(Icons.Default.Refresh, contentDescription = "Переобработать")
                     }
                     IconButton(onClick = { showDeleteDialog = true }) {
-                        Icon(Icons.Default.Delete, contentDescription = "Delete")
+                        Icon(Icons.Default.Delete, contentDescription = "Удалить")
                     }
                 },
             )
@@ -208,6 +218,7 @@ fun SessionDetailScreen(
 
             if (session.syncStatus == "failed" || !session.errorMessage.isNullOrBlank()) {
                 Card(
+                    shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.errorContainer,
                     ),
@@ -219,13 +230,13 @@ fun SessionDetailScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = session.errorMessage ?: "Upload failed",
+                            text = session.errorMessage ?: "Ошибка отправки",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.weight(1f),
                         )
                         TextButton(onClick = { viewModel.retryUpload(session.sessionId) }) {
-                            Text("Retry")
+                            Text("Повторить")
                         }
                     }
                 }
@@ -239,84 +250,67 @@ fun SessionDetailScreen(
             )
 
             if (!session.summary.isNullOrBlank()) {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp)) {
+                DetailSectionCard(title = "Саммари") {
+                    Text(
+                        text = session.summary,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+
+            if (decisions.isNotEmpty()) {
+                DetailSectionCard(title = "Ключевые решения") {
+                    decisions.forEach { decision ->
                         Text(
-                            text = "AI Summary",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = session.summary,
+                            text = "• $decision",
                             style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(vertical = 2.dp),
                         )
                     }
                 }
             }
 
-            if (decisions.isNotEmpty()) {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            text = "Key Decisions",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        decisions.forEach { decision ->
+            if (data.tasks.isNotEmpty()) {
+                DetailSectionCard(title = "Задачи") {
+                    data.tasks.sortedBy { it.taskIndex }.forEach { task ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { viewModel.toggleTaskDone(session.sessionId, task) }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = task.done,
+                                onCheckedChange = {
+                                    viewModel.toggleTaskDone(session.sessionId, task)
+                                },
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "• $decision",
+                                text = task.text,
                                 style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.padding(vertical = 2.dp),
+                                textDecoration = if (task.done) TextDecoration.LineThrough else null,
+                                color = if (task.done) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
                             )
                         }
                     }
                 }
             }
 
-            if (data.tasks.isNotEmpty()) {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            text = "Action Items",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        data.tasks.sortedBy { it.taskIndex }.forEach { task ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { viewModel.toggleTaskDone(session.sessionId, task) }
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Checkbox(
-                                    checked = task.done,
-                                    onCheckedChange = {
-                                        viewModel.toggleTaskDone(session.sessionId, task)
-                                    },
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = task.text,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    textDecoration = if (task.done) TextDecoration.LineThrough else null,
-                                    color = if (task.done) {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
             // Speaker-Attributed Dialogue Card
-            Card(modifier = Modifier.fillMaxWidth()) {
+            OutlinedCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.outlinedCardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -325,16 +319,16 @@ fun SessionDetailScreen(
                     ) {
                         Text(
                             text = if (utterances.isNotEmpty()) {
-                                "Speaker Transcript"
+                                "Участники разговора"
                             } else {
-                                "Full Transcript"
+                                "Расшифровка"
                             },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                         )
                         if (speakers.isNotEmpty()) {
                             Text(
-                                text = "${speakers.size} ${if (speakers.size == 1) "speaker" else "speakers"}",
+                                text = formatSpeakersCount(speakers.size),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary,
                             )
@@ -342,15 +336,15 @@ fun SessionDetailScreen(
                     }
 
                     if (speakers.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             FilterChip(
                                 selected = selectedSpeakerFilter == null,
                                 onClick = { selectedSpeakerFilter = null },
-                                label = { Text("All") },
+                                label = { Text("Все") },
                             )
                             speakers.forEach { speaker ->
                                 val color = speakerColorIndex[speaker.speakerId]
@@ -370,7 +364,7 @@ fun SessionDetailScreen(
                                     trailingIcon = {
                                         Icon(
                                             imageVector = Icons.Default.Edit,
-                                            contentDescription = "Rename ${speaker.displayName}",
+                                            contentDescription = "Переименовать ${speaker.displayName}",
                                             modifier = Modifier
                                                 .size(16.dp)
                                                 .clickable {
@@ -384,7 +378,7 @@ fun SessionDetailScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
 
                     if (utterances.isNotEmpty()) {
                         val visibleUtterances = if (selectedSpeakerFilter == null) {
@@ -431,9 +425,9 @@ fun SessionDetailScreen(
                             Text(
                                 text = session.transcript?.takeIf { it.isNotBlank() }
                                     ?: if (session.status == "queued" || session.status == "processing") {
-                                        "Transcription & diarization in progress..."
+                                        "Идёт расшифровка и разделение спикеров..."
                                     } else {
-                                        "No transcript available yet."
+                                        "Расшифровка пока недоступна."
                                     },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -443,34 +437,37 @@ fun SessionDetailScreen(
                 }
             }
 
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "Sensor & Audio Telemetry",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = buildString {
-                            append("Mode: ${session.recordingMode} • In pocket: ${session.inPocket} • Face-down: ${session.isFlatFaceDown}")
-                            session.syncOffsetMs?.let { append("\nSync offset: ${"%.1f".format(it)} ms") }
-                            session.watchSnrDb?.let { append(" • Watch SNR: ${"%.1f".format(it)} dB") }
-                            session.phoneSnrDb?.let { append(" • Phone SNR: ${"%.1f".format(it)} dB") }
-                            session.phoneDiscardedReason?.let { append("\nPhone track note: $it") }
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (tags.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            tags.forEach { tag ->
-                                AssistChip(onClick = {}, label = { Text("#$tag") })
-                            }
+            DetailSectionCard(title = "Телеметрия") {
+                val modeRu = RecordingMode.fromWireValue(session.recordingMode).label
+                val pocketRu = if (session.inPocket) "Да" else "Нет"
+                val faceDownRu = if (session.isFlatFaceDown) "Да" else "Нет"
+                Text(
+                    text = buildString {
+                        append("Режим: $modeRu • В кармане: $pocketRu • Экраном вниз: $faceDownRu")
+                        session.syncOffsetMs?.let {
+                            append("\nСдвиг синхронизации: ${"%.1f".format(Locale.US, it)} мс")
+                        }
+                        session.watchSnrDb?.let {
+                            append(" • SNR часов: ${"%.1f".format(Locale.US, it)} дБ")
+                        }
+                        session.phoneSnrDb?.let {
+                            append(" • SNR телефона: ${"%.1f".format(Locale.US, it)} дБ")
+                        }
+                        session.phoneDiscardedReason?.let {
+                            append("\nПримечание по телефону: $it")
+                        }
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (tags.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        tags.forEach { tag ->
+                            AssistChip(onClick = {}, label = { Text("#$tag") })
                         }
                     }
                 }
@@ -481,17 +478,17 @@ fun SessionDetailScreen(
     speakerToRename?.let { target ->
         AlertDialog(
             onDismissRequest = { speakerToRename = null },
-            title = { Text("Rename Speaker") },
+            title = { Text("Переименовать спикера") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Set a display name for ${target.speakerId} across this recording.",
+                        text = "Укажите имя для ${target.speakerId} во всей записи.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                     OutlinedTextField(
                         value = renameText,
                         onValueChange = { renameText = it },
-                        label = { Text("Speaker Name") },
+                        label = { Text("Имя спикера") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -509,12 +506,12 @@ fun SessionDetailScreen(
                         speakerToRename = null
                     },
                 ) {
-                    Text("Save")
+                    Text("Сохранить")
                 }
             },
             dismissButton = {
                 TextButton(onClick = { speakerToRename = null }) {
-                    Text("Cancel")
+                    Text("Отмена")
                 }
             },
         )
@@ -523,8 +520,8 @@ fun SessionDetailScreen(
     if (showDeleteDialog) {
         AlertDialog(
             onDismissRequest = { showDeleteDialog = false },
-            title = { Text("Delete Session?") },
-            text = { Text("Removes this session and any local cached audio from the phone.") },
+            title = { Text("Удалить запись?") },
+            text = { Text("Запись и локальный кэш аудио будут удалены с телефона.") },
             confirmButton = {
                 Button(
                     onClick = {
@@ -532,15 +529,40 @@ fun SessionDetailScreen(
                         viewModel.deleteSession(sessionId, onDeleted = onBack)
                     },
                 ) {
-                    Text("Delete")
+                    Text("Удалить")
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteDialog = false }) {
-                    Text("Cancel")
+                    Text("Отмена")
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun DetailSectionCard(
+    title: String,
+    content: @Composable () -> Unit,
+) {
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.outlinedCardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            content()
+        }
     }
 }
 
@@ -555,27 +577,30 @@ private fun UtteranceRow(
     onSpeakerClick: () -> Unit,
 ) {
     Surface(
-        shape = MaterialTheme.shapes.medium,
+        shape = RoundedCornerShape(14.dp),
         color = if (isActivePlayback) {
             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
         } else {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f)
         },
-        border = if (isActivePlayback) {
-            BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
-        } else {
-            null
-        },
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isActivePlayback) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+            },
+        ),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(10.dp)) {
+        Column(modifier = Modifier.padding(12.dp)) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.Center,
             ) {
                 Surface(
-                    color = speakerColor.copy(alpha = 0.14f),
-                    shape = MaterialTheme.shapes.small,
+                    color = speakerColor.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(8.dp),
                     modifier = Modifier.clickable(onClick = onSpeakerClick),
                 ) {
                     Text(
@@ -583,39 +608,41 @@ private fun UtteranceRow(
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = speakerColor,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
 
                 Surface(
                     color = MaterialTheme.colorScheme.secondaryContainer,
-                    shape = MaterialTheme.shapes.small,
+                    shape = RoundedCornerShape(8.dp),
                     modifier = Modifier.clickable(onClick = onTimestampClick),
                 ) {
                     Text(
                         text = DiarizationHelper.formatTimestampMmSs(utterance.startSec),
                         style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
 
                 if (utterance.isOverlap) {
                     Surface(
                         color = MaterialTheme.colorScheme.tertiaryContainer,
-                        shape = MaterialTheme.shapes.small,
+                        shape = RoundedCornerShape(8.dp),
                     ) {
                         Text(
-                            text = "Overlap",
+                            text = "Перебивание",
                             style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onTertiaryContainer,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             SelectionContainer {
                 Text(
@@ -722,13 +749,13 @@ private fun AudioPlayerCard(
                 mediaPlayer.setOnErrorListener { _, what, extra ->
                     isPreparing = false
                     isPlaying = false
-                    playerError = "Audio unavailable (code $what/$extra)"
+                    playerError = "Аудио недоступно (код $what/$extra)"
                     true
                 }
                 mediaPlayer.prepareAsync()
             }.onFailure { err ->
                 isPreparing = false
-                playerError = err.message ?: "Failed to load audio"
+                playerError = err.message ?: "Не удалось загрузить аудио"
             }
         }
 
@@ -773,14 +800,21 @@ private fun AudioPlayerCard(
         }
     }
 
-    Card(modifier = Modifier.fillMaxWidth()) {
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.outlinedCardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
-                text = "Audio Playback",
+                text = "Воспроизведение",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 AudioTrackOption.entries.forEachIndexed { index, option ->
@@ -799,11 +833,11 @@ private fun AudioPlayerCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             if (activeSource == null) {
                 Text(
-                    text = "Track not available locally or on server yet.",
+                    text = "Дорожка ещё не готова или очищена после обработки.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -820,6 +854,10 @@ private fun AudioPlayerCard(
                 ) {
                     FilledIconButton(
                         enabled = !isPreparing,
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
                         onClick = {
                             runCatching {
                                 if (mediaPlayer.isPlaying) {
@@ -834,11 +872,11 @@ private fun AudioPlayerCard(
                     ) {
                         Icon(
                             imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = if (isPlaying) "Pause" else "Play",
+                            contentDescription = if (isPlaying) "Пауза" else "Воспроизвести",
                         )
                     }
 
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
 
                     Column(modifier = Modifier.weight(1f)) {
                         Slider(

@@ -9,6 +9,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -21,25 +22,29 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -51,14 +56,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.watchairecorder.mobile.data.settings.ByokProvider
 import dev.watchairecorder.mobile.data.settings.ConnectionMode
@@ -126,12 +131,16 @@ fun SettingsScreen(
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                title = { Text("Settings") },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                ),
+                title = { Text("Настройки", fontWeight = FontWeight.SemiBold) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад")
                     }
                 },
             )
@@ -146,15 +155,23 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             // Recording Mode Card
-            Card(modifier = Modifier.fillMaxWidth()) {
+            OutlinedCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.outlinedCardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "Duet Recording Mode",
+                        text = "Режим записи",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
+                    Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Smart 3-sensor check records on phone when flat face-down on a table, and skips when tucked inside a pocket.",
+                        text = "В режиме «Авто» 3 датчика записывают с телефона, если он лежит экраном вниз на столе, и отключают микрофон телефона в кармане.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -182,19 +199,27 @@ fun SettingsScreen(
             }
 
             // Connection Mode Card
-            Card(modifier = Modifier.fillMaxWidth()) {
+            OutlinedCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.outlinedCardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = "AI Backend & Sync Mode",
+                        text = "Подключение к серверу и ИИ",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
 
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         ConnectionMode.entries.forEach { mode ->
                             FilterChip(
@@ -214,7 +239,7 @@ fun SettingsScreen(
                                 onValueChange = { url ->
                                     viewModel.updateSettings { it.copy(serverUrl = url) }
                                 },
-                                label = { Text("Server URL") },
+                                label = { Text("URL сервера") },
                                 placeholder = { Text("https://recorder.example.com") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
@@ -224,7 +249,7 @@ fun SettingsScreen(
                                 onValueChange = { token ->
                                     viewModel.updateSettings { it.copy(bearerToken = token) }
                                 },
-                                label = { Text("Bearer Token (optional in dev)") },
+                                label = { Text("Bearer-токен (необязательно для dev)") },
                                 singleLine = true,
                                 visualTransformation = if (showToken) {
                                     VisualTransformation.None
@@ -239,7 +264,7 @@ fun SettingsScreen(
                                             } else {
                                                 Icons.Default.Visibility
                                             },
-                                            contentDescription = "Toggle token visibility",
+                                            contentDescription = "Показать/скрыть токен",
                                         )
                                     }
                                 },
@@ -249,19 +274,38 @@ fun SettingsScreen(
                                 onClick = { viewModel.testSelfHostedConnection() },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Test Server Connection")
+                                Text("Проверить подключение")
                             }
                             if (!healthCheckStatus.isNullOrBlank()) {
-                                Text(
-                                    text = healthCheckStatus.orEmpty(),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
+                                val isOk = healthCheckStatus.orEmpty().startsWith("Подключено")
+                                Surface(
+                                    color = if (isOk) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = healthCheckStatus.orEmpty(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (isOk) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        modifier = Modifier.padding(12.dp),
+                                    )
+                                }
                             }
                         }
 
                         ConnectionMode.BYOK_OPENAI -> {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
                                 ByokProvider.entries.forEach { provider ->
                                     FilterChip(
                                         selected = settings.byokProvider == provider,
@@ -284,7 +328,7 @@ fun SettingsScreen(
                                 onValueChange = { key ->
                                     viewModel.updateSettings { it.copy(byokApiKey = key) }
                                 },
-                                label = { Text("API Key") },
+                                label = { Text("API-ключ") },
                                 singleLine = true,
                                 visualTransformation = if (showByokKey) {
                                     VisualTransformation.None
@@ -299,7 +343,7 @@ fun SettingsScreen(
                                             } else {
                                                 Icons.Default.Visibility
                                             },
-                                            contentDescription = "Toggle key visibility",
+                                            contentDescription = "Показать/скрыть ключ",
                                         )
                                     }
                                 },
@@ -319,7 +363,7 @@ fun SettingsScreen(
                                 onValueChange = { model ->
                                     viewModel.updateSettings { it.copy(byokSttModel = model) }
                                 },
-                                label = { Text("STT Model") },
+                                label = { Text("Модель STT (распознавание)") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -328,7 +372,7 @@ fun SettingsScreen(
                                 onValueChange = { model ->
                                     viewModel.updateSettings { it.copy(byokLlmModel = model) }
                                 },
-                                label = { Text("LLM Model") },
+                                label = { Text("Модель LLM (саммари)") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -340,7 +384,7 @@ fun SettingsScreen(
                                 onValueChange = { url ->
                                     viewModel.updateSettings { it.copy(webhookUrl = url) }
                                 },
-                                label = { Text("Webhook POST URL") },
+                                label = { Text("URL вебхука (POST)") },
                                 placeholder = { Text("https://hooks.example.com/ingest") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
@@ -350,7 +394,7 @@ fun SettingsScreen(
                                 onValueChange = { name ->
                                     viewModel.updateSettings { it.copy(webhookHeaderName = name) }
                                 },
-                                label = { Text("Optional Header Name") },
+                                label = { Text("Заголовок (необязательно)") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -359,7 +403,7 @@ fun SettingsScreen(
                                 onValueChange = { value ->
                                     viewModel.updateSettings { it.copy(webhookHeaderValue = value) }
                                 },
-                                label = { Text("Optional Header Value") },
+                                label = { Text("Значение заголовка") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -368,7 +412,7 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Text("Include transcript part if available", style = MaterialTheme.typography.bodyMedium)
+                                Text("Передавать расшифровку (если есть)", style = MaterialTheme.typography.bodyMedium)
                                 Switch(
                                     checked = settings.webhookIncludeTranscript,
                                     onCheckedChange = { checked ->
@@ -386,7 +430,7 @@ fun SettingsScreen(
                         onValueChange = { prompt ->
                             viewModel.updateSettings { it.copy(customSummaryPrompt = prompt) }
                         },
-                        label = { Text("Custom Summary Prompt") },
+                        label = { Text("Промпт для саммари и задач") },
                         minLines = 3,
                         maxLines = 6,
                         modifier = Modifier.fillMaxWidth(),
@@ -395,21 +439,28 @@ fun SettingsScreen(
             }
 
             // Permissions & System Readiness
-            Card(modifier = Modifier.fillMaxWidth()) {
+            OutlinedCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.outlinedCardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        text = "Android 15/16 Permissions & Watch Link",
+                        text = "Разрешения и батарея",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
 
                     PermissionRow(
-                        title = "Microphone (RECORD_AUDIO)",
+                        title = "Микрофон (RECORD_AUDIO)",
                         granted = hasMicPermission,
-                        actionLabel = "Grant",
+                        actionLabel = "Разрешить",
                         onAction = {
                             permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
                         },
@@ -417,9 +468,9 @@ fun SettingsScreen(
 
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         PermissionRow(
-                            title = "Notifications (POST_NOTIFICATIONS)",
+                            title = "Уведомления (POST_NOTIFICATIONS)",
                             granted = hasNotificationPermission,
-                            actionLabel = "Grant",
+                            actionLabel = "Разрешить",
                             onAction = {
                                 permissionLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
                             },
@@ -427,9 +478,9 @@ fun SettingsScreen(
                     }
 
                     PermissionRow(
-                        title = "Display over other apps (Background Duet Mic)",
+                        title = "Поверх других окон (фоновый дуэт)",
                         granted = canDrawOverlays,
-                        actionLabel = "Open Settings",
+                        actionLabel = "Настроить",
                         onAction = {
                             val intent = Intent(
                                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -440,9 +491,9 @@ fun SettingsScreen(
                     )
 
                     PermissionRow(
-                        title = "Unrestricted Battery (Ignore Optimizations)",
+                        title = "Работа в фоне без ограничений",
                         granted = isIgnoringBattery,
-                        actionLabel = "Allow",
+                        actionLabel = "Разрешить",
                         onAction = {
                             val intent = Intent(
                                 Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
@@ -460,10 +511,13 @@ fun SettingsScreen(
                         Text(
                             text = watchNodeStatus,
                             style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.weight(1f),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp),
                         )
                         OutlinedButton(onClick = { viewModel.checkWatchConnection() }) {
-                            Text("Check Watch")
+                            Text("Проверить часы")
                         }
                     }
                 }
@@ -486,15 +540,27 @@ private fun PermissionRow(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(text = title, style = MaterialTheme.typography.bodyMedium)
-            Text(
-                text = if (granted) "Granted" else "Action needed",
-                style = MaterialTheme.typography.labelSmall,
+            Spacer(modifier = Modifier.height(2.dp))
+            Surface(
                 color = if (granted) {
-                    MaterialTheme.colorScheme.primary
+                    MaterialTheme.colorScheme.primaryContainer
                 } else {
-                    MaterialTheme.colorScheme.error
+                    MaterialTheme.colorScheme.errorContainer
                 },
-            )
+                shape = RoundedCornerShape(6.dp),
+            ) {
+                Text(
+                    text = if (granted) "Выдано" else "Требуется",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = if (granted) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onErrorContainer
+                    },
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+            }
         }
         if (!granted) {
             OutlinedButton(onClick = onAction) {

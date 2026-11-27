@@ -126,14 +126,14 @@ fun SettingsScreen(
                             ChipDefaults.primaryChipColors()
                         },
                         label = {
-                            Text(if (hasMicPermission) "Permissions OK" else "Grant Mic Permission")
+                            Text(if (hasMicPermission) "Разрешения выданы" else "Разрешить микрофон")
                         },
                         secondaryLabel = {
                             Text(
                                 if (hasMicPermission && hasNotifPermission) {
-                                    "Double-press button ready"
+                                    "Кнопка запуска готова"
                                 } else {
-                                    "Required for button trigger"
+                                    "Нужно для записи с кнопки"
                                 },
                             )
                         },
@@ -160,9 +160,9 @@ fun SettingsScreen(
                     } else {
                         ChipDefaults.primaryChipColors()
                     },
-                    label = { Text(if (uiState.isRecording) "Stop Recording" else "Start Recording") },
+                    label = { Text(if (uiState.isRecording) "Остановить" else "Начать запись") },
                     secondaryLabel = {
-                        Text(if (uiState.isRecording) "Mic active" else "Tap or double-press button")
+                        Text(if (uiState.isRecording) "Идёт запись..." else "Нажмите или дважды кнопку")
                     },
                 )
             }
@@ -175,21 +175,45 @@ fun SettingsScreen(
                             val ok = withContext(Dispatchers.IO) {
                                 app.transferCoordinator.syncPendingWithFallback()
                             }
-                            statusBanner = if (ok) "Sync complete" else "Queued for phone/Wi-Fi"
+                            statusBanner = if (ok) "Очередь отправлена" else "Ожидает телефон или Wi-Fi"
                         }
                     },
                     colors = ChipDefaults.secondaryChipColors(),
-                    label = { Text("Pending: ${uiState.pendingCount}") },
-                    secondaryLabel = { Text(statusBanner ?: "Tap to sync now") },
+                    label = { Text("В очереди: ${uiState.pendingCount}") },
+                    secondaryLabel = { Text(statusBanner ?: "Отправить очередь") },
                 )
             }
 
             uiState.lastAck?.let { ack ->
                 item {
+                    val ackForRu = when (ack.ackFor) {
+                        "start" -> "старт"
+                        "stop" -> "стоп"
+                        "transfer" -> "передача"
+                        else -> ack.ackFor
+                    }
+                    val statusRu = when (ack.status) {
+                        "ok" -> "ОК"
+                        "skipped_in_pocket" -> "в кармане"
+                        "skipped_watch_only_mode" -> "только часы"
+                        "error" -> "ошибка"
+                        else -> ack.status
+                    }
                     Text(
-                        text = "Phone: ${ack.ackFor} -> ${ack.status}",
+                        text = "Телефон: $ackForRu · $statusRu",
                         style = MaterialTheme.typography.caption2,
                         color = Color(0xFF93C5FD),
+                        modifier = Modifier.padding(horizontal = 6.dp),
+                    )
+                }
+            }
+
+            uiState.lastError?.let { errorText ->
+                item {
+                    Text(
+                        text = "Ошибка: $errorText",
+                        style = MaterialTheme.typography.caption2,
+                        color = Color(0xFFFCA5A5),
                         modifier = Modifier.padding(horizontal = 6.dp),
                     )
                 }
@@ -200,8 +224,8 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     checked = fallbackEnabled,
                     onCheckedChange = { fallbackEnabled = it },
-                    label = { Text("Wi-Fi Fallback") },
-                    secondaryLabel = { Text("Upload direct if no phone") },
+                    label = { Text("Резерв по Wi-Fi") },
+                    secondaryLabel = { Text("Загрузка без телефона") },
                     toggleControl = {
                         Icon(
                             imageVector = ToggleChipDefaults.switchIcon(checked = fallbackEnabled),
@@ -213,7 +237,7 @@ fun SettingsScreen(
 
             item {
                 WearTextInputCard(
-                    title = "Server URL",
+                    title = "URL сервера",
                     value = serverUrl,
                     placeholder = "https://recorder.example.com",
                     keyboardType = KeyboardType.Uri,
@@ -224,9 +248,9 @@ fun SettingsScreen(
 
             item {
                 WearTextInputCard(
-                    title = "Bearer Token (optional)",
+                    title = "Токен (Bearer)",
                     value = apiToken,
-                    placeholder = "Paste API token",
+                    placeholder = "Необязательно",
                     keyboardType = KeyboardType.Password,
                     isSecret = true,
                     onValueChange = { apiToken = it },
@@ -243,11 +267,11 @@ fun SettingsScreen(
                                 apiToken = apiToken,
                                 standaloneFallbackEnabled = fallbackEnabled,
                             )
-                            statusBanner = "Settings saved"
+                            statusBanner = "Настройки сохранены"
                         }
                     },
                     colors = ChipDefaults.primaryChipColors(),
-                    label = { Text("Save Settings") },
+                    label = { Text("Сохранить") },
                 )
             }
         }
