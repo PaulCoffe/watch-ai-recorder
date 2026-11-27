@@ -8,7 +8,7 @@ import numpy as np
 from scipy import signal
 
 SAMPLE_RATE_HZ = 16000
-DYNAUDNORM_FILTER = "highpass=f=80,dynaudnorm=f=150:g=11:p=0.9:m=16:s=5"
+DYNAUDNORM_FILTER = "highpass=f=80,dynaudnorm=f=150:g=11:p=0.9:m=16"
 
 
 @dataclass(slots=True)
