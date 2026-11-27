@@ -6,9 +6,14 @@
 
 Open-source dual-microphone AI voice recorder powered by **Wear OS** (Samsung Galaxy Watch 4/5/6/7 and other Wear OS 3+ watches) paired with an **Android companion smartphone** (e.g. Samsung Galaxy S25) and a modular **FastAPI + Docker** backend.
 
-Press the physical watch button twice to silently start or stop recording (with haptic feedback only, no lingering UI). Your watch captures close-range voice while your phone automatically evaluates its sensors (table face-down vs. inside a pocket) to record a second high-clarity track in duet mode. Audio is acoustically aligned, SNR-gated, transcribed, summarized into notes and action items, and synced to your chosen destination.
+Press the physical watch button twice to instantly start or stop recording (with haptic feedback only, no lingering UI). Your watch captures close-range voice while your phone automatically evaluates its sensors (table face-down vs. inside a pocket) to record a second high-clarity track in duet mode. Audio is acoustically aligned, SNR-gated, transcribed, summarized into notes and action items, and synced to your chosen destination.
 
 > **Open-Source & Privacy First:** Zero hardcoded servers, IPs, tokens, API keys, or personal paths. Every endpoint, credential, prompt, and export directory is configured in the mobile app Settings or in `backend/.env`.
+
+> [!IMPORTANT]
+> **Record openly and with consent.** Watch AI Recorder was built to make meetings better: accurate notes, clear summaries, and action items that everyone can trust. It is not a tool for covert surveillance.
+>
+> Covert recording is not legal everywhere, and the rules differ between countries, states, and even types of conversation. If you choose to record without telling others, you take full legal and ethical responsibility for doing so. Please always tell the people around you that a recording is in progress and get their agreement before you begin. A short "I'm recording this meeting to share notes afterwards" is all it takes.
 
 ---
 
@@ -130,6 +135,11 @@ Open-Source AI-диктофон с двойной записью для **Wear O
 Двойное нажатие физической кнопки на часах мгновенно запускает или останавливает запись в фоне (только виброотклик, без удержания экрана). Часы пишут ближний голос, а смартфон по датчикам проверяет своё положение (лежит на столе экраном вниз или находится в кармане) и при необходимости пишет вторую чистую дорожку. На сервере дорожки выравниваются по звуковой волне, фильтруются по качеству речи (SNR), расшифровываются, превращаются в структурированное саммари с задачами и сохраняются в выбранное хранилище.
 
 > **Open-Source и приватность:** в коде нет ни одного захардкоженного сервера, IP-адреса, токена, API-ключа или личного пути. Все адреса, ключи, промпты и папки экспорта настраиваются в интерфейсе мобильного приложения или в `backend/.env`.
+
+> [!IMPORTANT]
+> **Записывайте открыто и с согласия участников.** Watch AI Recorder создан, чтобы собрания проходили лучше: точные заметки, понятные саммари и задачи, в которых все уверены. Это не инструмент для тайной слежки.
+>
+> Скрытая запись разрешена не везде: законы различаются в зависимости от страны, региона и даже типа разговора. Если вы решите вести запись, не предупредив окружающих, вся юридическая и этическая ответственность лежит на вас. Пожалуйста, всегда сообщайте людям рядом, что идёт запись, и получайте их согласие до её начала. Достаточно одной фразы: «Я записываю встречу, чтобы потом поделиться итогами».
 
 ### Архитектура проекта
 
