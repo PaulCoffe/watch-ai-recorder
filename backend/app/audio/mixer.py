@@ -8,7 +8,7 @@ import numpy as np
 from scipy import signal
 
 SAMPLE_RATE_HZ = 16000
-DYNAUDNORM_FILTER = "highpass=f=80,dynaudnorm=f=250:g=15:p=0.9:m=6"
+DYNAUDNORM_FILTER = "highpass=f=80,dynaudnorm=f=150:g=11:p=0.9:m=16:s=5"
 
 
 @dataclass(slots=True)
@@ -284,17 +284,22 @@ def _level_match_track(
     hp_samples: np.ndarray,
     frame_rms: np.ndarray,
     scores: np.ndarray,
-    target_rms: float = 0.08,
+    lo_rms: np.ndarray,
+    target_rms: float = 0.06,
     max_gain: float = 12.0,
 ) -> np.ndarray:
-    """Scale track so its p90 voiced RMS matches target_rms before crossfading."""
-    voiced_rms = frame_rms[scores > 2.0]
-    if len(voiced_rms) >= 2:
-        ref_rms = float(np.percentile(voiced_rms, 90))
-    elif len(frame_rms) > 0:
-        ref_rms = float(np.percentile(frame_rms, 90))
+    """Scale track so its p80 clean voiced RMS matches target_rms before crossfading."""
+    clean_voiced = frame_rms[(scores > 2.0) & (lo_rms <= frame_rms * 1.8)]
+    if len(clean_voiced) >= 2:
+        ref_rms = float(np.percentile(clean_voiced, 80))
     else:
-        ref_rms = float(np.sqrt(np.mean(hp_samples * hp_samples))) if len(hp_samples) else 0.0
+        voiced_rms = frame_rms[scores > 2.0]
+        if len(voiced_rms) >= 2:
+            ref_rms = float(np.percentile(voiced_rms, 80))
+        elif len(frame_rms) > 0:
+            ref_rms = float(np.percentile(frame_rms, 80))
+        else:
+            ref_rms = float(np.sqrt(np.mean(hp_samples * hp_samples))) if len(hp_samples) else 0.0
     gain = min(max_gain, target_rms / max(ref_rms, 1e-4))
     return _soft_clip(hp_samples * gain, knee=0.85, ceiling=0.95)
 
@@ -310,10 +315,9 @@ def switch_dominant_mic_pcm(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Combine aligned tracks by switching cleanly to ONLY ONE dominant mic at a time.
 
-    Favors `phone` by default when valid: switches phone -> watch only when watch is
-    substantially stronger (`w_score > p_score * 2.2` and `w_score > 3.0`) for ~480 ms,
-    and returns to phone quickly when `p_score >= w_score * 0.8` for ~120 ms.
-    Tracks are voiced-RMS level-matched to 0.08 before raised-cosine crossfading.
+    Penalizes low-frequency button-tap/arm-rubbing rumble frames (`lo_rms > rms * 1.8`),
+    favors `phone` by default when valid, attenuates violent watch tap frames before
+    level-matching p80 clean voiced RMS to 0.06, and crossfades with 50 ms raised-cosine.
     """
     w_aln, p_aln = _align_tracks(watch_pcm, phone_pcm, sync_offset_ms, sample_rate)
     n_samples = len(w_aln)
@@ -325,6 +329,8 @@ def switch_dominant_mic_pcm(
 
     w_speech = _bandpass(w_hp, 300.0, 3400.0, sample_rate)
     p_speech = _bandpass(p_hp, 300.0, 3400.0, sample_rate)
+    w_lo = _lowpass(w_aln, 220.0, sample_rate)
+    p_lo = _lowpass(p_aln, 220.0, sample_rate)
 
     frame_len = int(0.040 * sample_rate)  # 40 ms
     w_noise = _frame_noise_floor(w_speech, frame_len)
@@ -332,37 +338,50 @@ def switch_dominant_mic_pcm(
 
     n_frames = max(1, (n_samples + frame_len - 1) // frame_len)
     pad_len = n_frames * frame_len - n_samples
-    w_pad = np.pad(w_speech, (0, pad_len)) if pad_len else w_speech
-    p_pad = np.pad(p_speech, (0, pad_len)) if pad_len else p_speech
 
-    w_rms = np.sqrt(np.mean(w_pad.reshape(n_frames, frame_len) ** 2, axis=1))
-    p_rms = np.sqrt(np.mean(p_pad.reshape(n_frames, frame_len) ** 2, axis=1))
+    def _frame_rms(arr: np.ndarray) -> np.ndarray:
+        padded = np.pad(arr, (0, pad_len)) if pad_len else arr
+        return np.sqrt(np.mean(padded.reshape(n_frames, frame_len) ** 2, axis=1))
+
+    w_rms = _frame_rms(w_speech)
+    p_rms = _frame_rms(p_speech)
+    w_lo_rms = _frame_rms(w_lo)
+    p_lo_rms = _frame_rms(p_lo)
+
+    w_pen = np.where(w_lo_rms > w_rms * 1.8, w_rms / (w_lo_rms + 1e-6), 1.0)
+    p_pen = np.where(p_lo_rms > p_rms * 1.8, p_rms / (p_lo_rms + 1e-6), 1.0)
 
     w_snr_weight = 1.0 + 0.03 * max(0.0, watch_snr_db or 0.0)
     p_snr_weight = 1.0 + 0.03 * max(0.0, phone_snr_db or 0.0)
-    w_score = (w_rms / w_noise) * w_snr_weight
-    p_score = (p_rms / p_noise) * p_snr_weight
+    w_score = (w_rms / w_noise) * w_snr_weight * w_pen
+    p_score = (p_rms / p_noise) * p_snr_weight * p_pen
 
     active = 1 if default_phone else 0
-    if w_score[0] > 3.0 and p_score[0] < 1.2:
+    if w_score[0] > 3.5 and p_score[0] < 1.2 and w_lo_rms[0] <= w_rms[0] * 1.8:
         active = 0
-    elif p_score[0] > 2.0 and w_score[0] < 1.2:
+    elif p_score[0] > 2.0 and w_score[0] < 1.2 and p_lo_rms[0] <= p_rms[0] * 1.8:
         active = 1
 
     choices = np.empty(n_frames, dtype=np.int8)
     hold_count = 0
-    watch_takeover_frames = 12  # ~480 ms
-    phone_return_frames = 3  # ~120 ms
+    watch_takeover_frames = 8  # ~320 ms
+    phone_return_frames = 4  # ~160 ms
     symmetric_switch_frames = 8  # ~320 ms when default_phone=False
 
     for idx in range(n_frames):
         ws = float(w_score[idx])
         ps = float(p_score[idx])
+        w_clean = float(w_lo_rms[idx]) <= float(w_rms[idx]) * 1.8
         if active == 1:
-            want_switch = ws > ps * 2.2 and ws > 3.0
+            if default_phone:
+                want_switch = ws > ps * 2.0 and ws > 3.5 and w_clean
+            else:
+                want_switch = ws > ps * 1.5 and ws > 2.5 and w_clean
             needed = watch_takeover_frames
         elif default_phone:
-            want_switch = ps >= ws * 0.8 and (ps > 1.5 or ws < 1.4)
+            want_switch = (ps >= ws * 0.85 and ps > 1.5) or (
+                float(w_lo_rms[idx]) > float(w_rms[idx]) * 2.0
+            )
             needed = phone_return_frames
         else:
             want_switch = ps > ws * 1.5 and ps > 2.0
@@ -377,8 +396,18 @@ def switch_dominant_mic_pcm(
             hold_count = 0
         choices[idx] = active
 
-    w_lvl = _level_match_track(w_hp, w_rms, w_score)
-    p_lvl = _level_match_track(p_hp, p_rms, p_score)
+    # Attenuate violent low-frequency tap frames on watch so they don't blind dynaudnorm
+    tap_frames = (w_lo_rms > w_rms * 2.2) & (w_rms > 4.0 * w_noise)
+    if np.any(tap_frames):
+        tap_mask = np.ones(n_samples, dtype=np.float64)
+        for idx in np.where(tap_frames)[0]:
+            s = int(idx) * frame_len
+            e = min(n_samples, s + frame_len)
+            tap_mask[s:e] = 0.25
+        w_hp = w_hp * tap_mask
+
+    w_lvl = _level_match_track(w_hp, w_rms, w_score, w_lo_rms)
+    p_lvl = _level_match_track(p_hp, p_rms, p_score, p_lo_rms)
 
     gain_phone = np.zeros(n_samples, dtype=np.float64)
     for idx, ch in enumerate(choices):
@@ -462,7 +491,10 @@ class AudioMixer:
                 sample_rate=SAMPLE_RATE_HZ,
                 max_lag_sec=self.sync_max_lag_sec,
             )
-            default_phone = phone_metrics.speech_snr_db >= watch_metrics.speech_snr_db
+            default_phone = not (
+                watch_metrics.speech_snr_db > phone_metrics.speech_snr_db + 6.0
+                and watch_metrics.low_freq_rustle_ratio <= phone_metrics.low_freq_rustle_ratio
+            )
             mixed_pcm, _ = await asyncio.to_thread(
                 switch_dominant_mic_pcm,
                 watch_pcm,

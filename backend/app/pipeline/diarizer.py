@@ -365,7 +365,7 @@ def _build_kaldi_mel_filterbank(
     mel_hi = _kaldi_hz_to_mel(np.array([f_max]))[0]
     mel_points = np.linspace(mel_lo, mel_hi, n_mels + 2)
     hz_points = _kaldi_mel_to_hz(mel_points)
-    bins = np.floor((n_fft + 1) * hz_points / sample_rate).astype(int)
+    bins = np.floor(n_fft * hz_points / sample_rate).astype(int)
     fbank = np.zeros((n_mels, n_fft // 2 + 1), dtype=np.float64)
     for m in range(1, n_mels + 1):
         left, center, right = bins[m - 1], bins[m], bins[m + 1]
@@ -389,16 +389,23 @@ def compute_kaldi_fbank(
 ) -> np.ndarray:
     """Compute Kaldi-compatible 80-bin log-mel fbank with strictly per-window CMN."""
     sig = samples_16k.astype(np.float64) * 32768.0
+    if len(sig) == 0:
+        return np.zeros((1, 80), dtype=np.float32)
+
+    pre = np.empty_like(sig)
+    pre[0] = sig[0] * 0.03
+    pre[1:] = sig[1:] - 0.97 * sig[:-1]
+
     frame_len = int(0.025 * sample_rate)  # 400
     hop_len = int(0.010 * sample_rate)  # 160
-    if len(sig) < frame_len:
+    if len(pre) < frame_len:
         padded = np.zeros(frame_len, dtype=np.float64)
-        padded[: len(sig)] = sig
+        padded[: len(pre)] = pre
         frames = padded[None, :]
     else:
-        n_frames = 1 + (len(sig) - frame_len) // hop_len
+        n_frames = 1 + (len(pre) - frame_len) // hop_len
         idx = np.arange(frame_len)[None, :] + np.arange(n_frames)[:, None] * hop_len
-        frames = sig[idx]
+        frames = pre[idx]
 
     if voiced_only and len(frames) >= 30:
         raw_frames = frames / 32768.0
@@ -409,12 +416,8 @@ def compute_kaldi_fbank(
             frames = frames[voiced_mask]
 
     frames = frames - np.mean(frames, axis=1, keepdims=True)
-    preemph = np.empty_like(frames)
-    preemph[:, 0] = frames[:, 0] * 0.03
-    preemph[:, 1:] = frames[:, 1:] - 0.97 * frames[:, :-1]
-
     window = _HAMMING_400 if frame_len == 400 else np.hamming(frame_len)[None, :]
-    spec = np.abs(np.fft.rfft(preemph * window, n=512, axis=1)) ** 2
+    spec = np.abs(np.fft.rfft(frames * window, n=512, axis=1)) ** 2
     mel_energies = np.maximum(spec @ _KALDI_MEL_FBANK.T, 1e-10)
     log_mel = np.log(mel_energies)
     feats = log_mel - np.mean(log_mel, axis=0, keepdims=True)
@@ -425,12 +428,12 @@ def extract_word_guided_windows(
     words: list[WordTiming],
     total_samples: int,
     sample_rate: int = SAMPLE_RATE_HZ,
-    gap_merge_sec: float = 0.6,
-    window_sec: float = 1.8,
-    hop_sec: float = 0.6,
-    min_short_sec: float = 0.8,
+    gap_merge_sec: float = 0.8,
+    window_sec: float = 2.6,
+    hop_sec: float = 1.0,
+    min_short_sec: float = 2.0,
 ) -> list[tuple[int, int]]:
-    """Build 1.8s/0.6s windows strictly inside merged Whisper word spans."""
+    """Build 2.6s/1.0s windows strictly inside merged Whisper word spans."""
     if not words or total_samples <= 0:
         return []
 
@@ -529,10 +532,10 @@ def _merge_tiny_outlier_clusters(
     windows_sec: list[tuple[float, float]],
     embeddings: np.ndarray,
     labels: np.ndarray,
-    min_cluster_sec: float = 1.8,
+    min_cluster_sec: float = 2.2,
     max_merge_cosine_dist: float = 0.78,
 ) -> np.ndarray:
-    """Merge tiny (< 1.8s) outlier clusters into nearest cluster when cosine dist < 0.78."""
+    """Merge tiny (< 2.2s) outlier clusters into nearest cluster when cosine dist < 0.78."""
     merged = labels.copy()
     unique_lbls = sorted(set(int(lbl) for lbl in merged))
     if len(unique_lbls) <= 1:
@@ -573,7 +576,7 @@ def cluster_speaker_windows(
     embeddings: np.ndarray,
     min_speakers: int | None = None,
     max_speakers: int | None = None,
-    distance_threshold: float = 0.65,
+    distance_threshold: float = 0.68,
     backend_used: str = "wespeaker",
 ) -> DiarizationResult:
     """Cluster window embeddings via average-linkage cosine distance and merge turns."""
@@ -611,6 +614,13 @@ def cluster_speaker_windows(
         e_r = round(end_s, 3)
         if turns and turns[-1].speaker_id == sid and s_r <= (turns[-1].end_sec + 0.15):
             turns[-1].end_sec = max(turns[-1].end_sec, e_r)
+        elif turns and turns[-1].speaker_id != sid and s_r < turns[-1].end_sec:
+            mid = round(0.5 * (turns[-1].end_sec + s_r), 3)
+            turns[-1].end_sec = max(turns[-1].start_sec, mid)
+            s_clean = mid
+            turns.append(
+                SpeakerTurn(speaker_id=sid, start_sec=s_clean, end_sec=max(s_clean, e_r))
+            )
         else:
             turns.append(SpeakerTurn(speaker_id=sid, start_sec=s_r, end_sec=e_r))
 
@@ -657,8 +667,12 @@ class WeSpeakerOnnxDiarizer(BaseDiarizer):
         if words:
             win_samples = extract_word_guided_windows(words, len(pcm), SAMPLE_RATE_HZ)
         else:
+            short_clip = len(pcm) < int(5.0 * SAMPLE_RATE_HZ)
             win_samples = extract_voiced_sliding_windows(
-                pcm, SAMPLE_RATE_HZ, window_sec=1.8, hop_sec=0.6
+                pcm,
+                SAMPLE_RATE_HZ,
+                window_sec=1.8 if short_clip else 2.4,
+                hop_sec=0.6 if short_clip else 0.8,
             )
         if not win_samples:
             return DiarizationResult(turns=[], speakers=[], backend_used="wespeaker")
@@ -667,7 +681,7 @@ class WeSpeakerOnnxDiarizer(BaseDiarizer):
         embs: list[np.ndarray] = []
         windows_sec: list[tuple[float, float]] = []
         for s_idx, e_idx in win_samples:
-            feats = compute_kaldi_fbank(pcm[s_idx:e_idx], SAMPLE_RATE_HZ, voiced_only=True)
+            feats = compute_kaldi_fbank(pcm[s_idx:e_idx], SAMPLE_RATE_HZ, voiced_only=False)
             raw_out = session.run(None, {input_name: feats[None, :, :]})[0][0]
             vec = np.asarray(raw_out, dtype=np.float64)
             norm = float(np.linalg.norm(vec))
@@ -679,7 +693,7 @@ class WeSpeakerOnnxDiarizer(BaseDiarizer):
             embeddings=np.vstack(embs),
             min_speakers=self.min_speakers,
             max_speakers=self.max_speakers,
-            distance_threshold=0.65,
+            distance_threshold=0.68,
             backend_used="wespeaker",
         )
 

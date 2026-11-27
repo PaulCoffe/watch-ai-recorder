@@ -199,12 +199,13 @@ def test_faster_whisper_transcribe_sync_passes_float32_ndarray_on_m4a(tmp_path: 
     assert audio_arg.ndim == 1
     assert len(audio_arg) > 16000
     assert kwargs["condition_on_previous_text"] is False
+    assert kwargs["temperature"] == (0.0, 0.2)
     assert kwargs["vad_parameters"] == {
-        "threshold": 0.35,
-        "min_silence_duration_ms": 400,
-        "speech_pad_ms": 250,
+        "threshold": 0.25,
+        "min_silence_duration_ms": 500,
+        "speech_pad_ms": 300,
     }
-    assert isinstance(kwargs["initial_prompt"], str) and len(kwargs["initial_prompt"]) > 0
+    assert "initial_prompt" not in kwargs
     assert result.text == "Hello world"
     assert result.language == "en"
     assert [w.word for w in result.words] == ["Hello", "world"]

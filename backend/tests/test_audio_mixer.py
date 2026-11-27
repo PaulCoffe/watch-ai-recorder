@@ -318,3 +318,25 @@ def test_gcc_phat_resilient_to_20x_amplitude_burst_and_uncorrelated_noise() -> N
     uncorr_offset, uncorr_z = estimate_sync_offset_ms(noise_a, noise_b, sample_rate=sr)
     assert uncorr_z < 6.0
     assert uncorr_offset == 0.0
+
+
+def test_watch_button_tap_rumble_does_not_steal_focus_from_phone() -> None:
+    sr = 16000
+    dur_sec = 3.0
+    t = np.arange(int(dur_sec * sr), dtype=np.float64) / sr
+    # Clean phone speech on desk
+    phone_clean = (0.12 * np.sin(2.0 * np.pi * 700.0 * t)).astype(np.float32)
+    # Watch has quiet speech + violent 60 Hz button-tap/arm-rubbing thump at 1.0s..2.0s
+    watch_taps = (0.04 * np.sin(2.0 * np.pi * 700.0 * t)).astype(np.float32)
+    tap_slice = (t >= 1.0) & (t <= 2.0)
+    watch_taps[tap_slice] += (0.85 * np.sin(2.0 * np.pi * 60.0 * t[tap_slice])).astype(np.float32)
+
+    _, choices = switch_dominant_mic_pcm(
+        watch_taps,
+        phone_clean,
+        sync_offset_ms=0.0,
+        sample_rate=sr,
+        default_phone=True,
+    )
+    # Phone (1) must stay dominant across the entire clip despite watch button-tap rumble
+    assert np.mean(choices == 1) == 1.0

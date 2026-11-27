@@ -159,16 +159,17 @@ def test_kaldi_fbank_and_wespeaker_onnx_clustering(tmp_path: Path) -> None:
     assert res.backend_used == "wespeaker"
     assert res.speakers == ["SPEAKER_00", "SPEAKER_01"]
     assert len(res.turns) == 2
-    # 0.5s hop sliding windows preserve boundary overlap so rapid transitions mark is_overlap
-    assert res.turns[0].end_sec > res.turns[1].start_sec
+    # Sequential sliding windows resolve at midpoint so no false overlap occurs
+    assert res.turns[0].end_sec == res.turns[1].start_sec
 
     words = [
         WordTiming("First", 0.2, 0.6),
-        WordTiming("interrupt", 2.1, 2.4),
+        WordTiming("speaker", 0.7, 1.1),
         WordTiming("Second", 3.1, 3.6),
     ]
     utterances, _, _ = align_words_with_turns(words, res.turns, overlap_min_sec=0.15)
-    assert any(u.is_overlap and "interrupt" in u.text for u in utterances)
+    assert all(not u.is_overlap for u in utterances)
+    assert [u.speaker_id for u in utterances] == ["SPEAKER_00", "SPEAKER_01"]
 
 
 def test_word_guided_windows_skip_pauses_and_merge_tiny_outliers(tmp_path: Path) -> None:

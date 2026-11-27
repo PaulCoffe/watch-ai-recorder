@@ -101,11 +101,7 @@ class FasterWhisperTranscriber(BaseTranscriber):
         self.device = device
         self.compute_type = compute_type
         self.language = language.strip() or None
-        self.initial_prompt = initial_prompt.strip() or (
-            "Привет. Запись встречи, заметки, решения и задачи."
-            if self.language == "ru"
-            else None
-        )
+        self.initial_prompt = initial_prompt.strip() or None
         self._model: Any = None
         self._lock = asyncio.Lock()
 
@@ -119,7 +115,7 @@ class FasterWhisperTranscriber(BaseTranscriber):
         )
 
     def _decode_audio_sync(self, audio_path: Path) -> np.ndarray:
-        """Decode audio to 16 kHz mono float32 PCM with gentle AGC for quiet voices."""
+        """Decode audio to 16 kHz mono float32 PCM without duplicate dynaudnorm."""
         res = subprocess.run(
             [
                 "ffmpeg",
@@ -128,8 +124,6 @@ class FasterWhisperTranscriber(BaseTranscriber):
                 "error",
                 "-i",
                 str(audio_path),
-                "-af",
-                "highpass=f=80,dynaudnorm=f=250:g=15:p=0.9:m=6",
                 "-ac",
                 "1",
                 "-ar",
@@ -146,7 +140,15 @@ class FasterWhisperTranscriber(BaseTranscriber):
             raise RuntimeError(f"ffmpeg decode failed ({res.returncode}): {err}")
         if not res.stdout:
             return np.zeros(0, dtype=np.float32)
-        return np.frombuffer(res.stdout, dtype=np.float32).copy()
+        audio_np = np.frombuffer(res.stdout, dtype=np.float32).copy()
+        if len(audio_np) > 0:
+            abs_audio = np.abs(audio_np)
+            if float(np.max(abs_audio)) > 1e-5:
+                p95 = float(np.percentile(abs_audio, 95))
+                if 0.0 < p95 < 0.02:
+                    gain = min(10.0, 0.05 / p95)
+                    audio_np = np.clip(audio_np * gain, -0.98, 0.98).astype(np.float32)
+        return audio_np
 
     def _transcribe_sync(self, model: Any, audio_path: Path) -> TranscriptResult:
         audio_np = self._decode_audio_sync(audio_path)
@@ -155,11 +157,12 @@ class FasterWhisperTranscriber(BaseTranscriber):
 
         transcribe_kwargs: dict[str, Any] = {
             "language": self.language,
+            "temperature": (0.0, 0.2),
             "vad_filter": True,
             "vad_parameters": {
-                "threshold": 0.35,
-                "min_silence_duration_ms": 400,
-                "speech_pad_ms": 250,
+                "threshold": 0.25,
+                "min_silence_duration_ms": 500,
+                "speech_pad_ms": 300,
             },
             "condition_on_previous_text": False,
             "beam_size": 5,
