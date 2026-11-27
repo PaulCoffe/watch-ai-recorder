@@ -14,7 +14,8 @@ from app.config import Settings, get_settings
 from app.db.database import init_db
 from app.pipeline.processor import SessionProcessor
 from app.pipeline.retention import cleanup_expired_audio
-from app.routers import health, recordings, sessions, settings as settings_router, web
+from app.routers import health, recordings, sessions, web
+from app.routers import settings as settings_router
 from app.runtime_settings import apply_runtime_overrides
 
 logger = logging.getLogger(__name__)
