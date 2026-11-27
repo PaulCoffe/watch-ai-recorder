@@ -119,7 +119,7 @@ class FasterWhisperTranscriber(BaseTranscriber):
         )
 
     def _decode_audio_sync(self, audio_path: Path) -> np.ndarray:
-        """Decode audio file to 16 kHz mono float32 PCM via ffmpeg (avoids PyAV issues)."""
+        """Decode audio to 16 kHz mono float32 PCM with gentle AGC for quiet voices."""
         res = subprocess.run(
             [
                 "ffmpeg",
@@ -128,6 +128,8 @@ class FasterWhisperTranscriber(BaseTranscriber):
                 "error",
                 "-i",
                 str(audio_path),
+                "-af",
+                "highpass=f=80,dynaudnorm=f=150:g=11:p=0.9:m=20",
                 "-ac",
                 "1",
                 "-ar",
@@ -154,7 +156,11 @@ class FasterWhisperTranscriber(BaseTranscriber):
         transcribe_kwargs: dict[str, Any] = {
             "language": self.language,
             "vad_filter": True,
-            "vad_parameters": {"min_silence_duration_ms": 400},
+            "vad_parameters": {
+                "threshold": 0.35,
+                "min_silence_duration_ms": 400,
+                "speech_pad_ms": 250,
+            },
             "condition_on_previous_text": False,
             "beam_size": 5,
             "word_timestamps": True,

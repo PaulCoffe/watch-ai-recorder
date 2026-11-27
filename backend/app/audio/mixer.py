@@ -1,4 +1,4 @@
-"""Acoustic cross-correlation sync, speech-band SNR heuristics, and dominant-mic mixing."""
+"""Acoustic GCC-PHAT sync, speech-band SNR heuristics, and dominant-mic dynaudnorm mixing."""
 
 import asyncio
 from dataclasses import dataclass
@@ -8,6 +8,7 @@ import numpy as np
 from scipy import signal
 
 SAMPLE_RATE_HZ = 16000
+DYNAUDNORM_FILTER = "highpass=f=80,dynaudnorm=f=150:g=11:p=0.9:m=20"
 
 
 @dataclass(slots=True)
@@ -151,90 +152,68 @@ def compute_track_metrics(
     )
 
 
-def _rms_envelope_100hz(samples: np.ndarray, sample_rate: int) -> np.ndarray:
-    """Compute 100 Hz (10 ms hop) RMS speech-energy envelope for coarse sync."""
-    hop = max(1, int(0.010 * sample_rate))
-    win = max(hop, int(0.020 * sample_rate))
-    if len(samples) < win:
-        return np.zeros(0, dtype=np.float64)
-    n_frames = 1 + (len(samples) - win) // hop
-    idx = np.arange(win)[None, :] + np.arange(n_frames)[:, None] * hop
-    return np.sqrt(np.mean(samples[idx] ** 2, axis=1))
-
-
 def estimate_sync_offset_ms(
     watch_samples: np.ndarray,
     phone_samples: np.ndarray,
     sample_rate: int = SAMPLE_RATE_HZ,
     max_lag_sec: float = 10.0,
-    window_sec: float = 45.0,
+    window_sec: float = 60.0,
+    min_peak_z: float = 6.0,
 ) -> tuple[float, float]:
-    """Two-stage (coarse 100 Hz envelope + fine 16 kHz PCM) lag estimation in ms.
+    """Estimate lag (in ms) using GCC-PHAT on speech-band (150-4000 Hz) PCM.
 
+    GCC-PHAT whitens the cross-power spectrum so a loud close-up burst on one mic
+    never hijacks alignment. Returns `(sync_offset_ms, peak_z)`. If `peak_z < min_peak_z`
+    (uncorrelated/silent tracks), falls back safely to `(0.0, peak_z)`.
     Positive offset means `phone` lags behind `watch` (pad watch start to align).
-    Negative offset means `phone` leads `watch` (pad phone start to align).
     """
     max_samples = int(window_sec * sample_rate)
-    w = _bandpass(watch_samples[:max_samples], 300.0, 3400.0, sample_rate)
-    p = _bandpass(phone_samples[:max_samples], 300.0, 3400.0, sample_rate)
+    w = _bandpass(watch_samples[:max_samples], 150.0, 4000.0, sample_rate)
+    p = _bandpass(phone_samples[:max_samples], 150.0, 4000.0, sample_rate)
 
     if len(w) < 32 or len(p) < 32:
         return 0.0, 0.0
 
     w = w - np.mean(w)
     p = p - np.mean(p)
-    w_norm = float(np.linalg.norm(w))
-    p_norm = float(np.linalg.norm(p))
-    if w_norm < 1e-6 or p_norm < 1e-6:
+    if float(np.linalg.norm(w)) < 1e-6 or float(np.linalg.norm(p)) < 1e-6:
         return 0.0, 0.0
 
-    # Stage 1: Coarse alignment via 100 Hz energy envelope across full +/-max_lag_sec
-    max_lag_samples = int(max_lag_sec * sample_rate)
-    coarse_center_samples: int | None = None
-    env_w = _rms_envelope_100hz(w, sample_rate)
-    env_p = _rms_envelope_100hz(p, sample_rate)
-    if len(env_w) >= 20 and len(env_p) >= 20:
-        ew = env_w - np.mean(env_w)
-        ep = env_p - np.mean(env_p)
-        ew_n = float(np.linalg.norm(ew))
-        ep_n = float(np.linalg.norm(ep))
-        if ew_n > 1e-6 and ep_n > 1e-6:
-            env_corr = signal.correlate(ep / ep_n, ew / ew_n, mode="full", method="fft")
-            env_lags = signal.correlation_lags(len(ep), len(ew), mode="full")
-            max_env_lag = int(max_lag_sec * 100.0)
-            env_mask = np.abs(env_lags) <= max_env_lag
-            if np.any(env_mask):
-                best_env_idx = int(np.argmax(env_corr[env_mask]))
-                coarse_lag_frames = int(env_lags[env_mask][best_env_idx])
-                coarse_center_samples = int(coarse_lag_frames * round(0.010 * sample_rate))
+    n_fft = 1 << (len(w) + len(p) - 1).bit_length()
+    fft_w = np.fft.rfft(w, n=n_fft)
+    fft_p = np.fft.rfft(p, n=n_fft)
+    cross = fft_p * np.conj(fft_w)
 
-    # Stage 2: Fine 16 kHz waveform cross-correlation within +/-80 ms of coarse lag
-    w_unit = w / w_norm
-    p_unit = p / p_norm
-    corr = signal.correlate(p_unit, w_unit, mode="full", method="fft")
-    lags = signal.correlation_lags(len(p_unit), len(w_unit), mode="full")
+    # Whiten strictly inside the speech passband (150-4000 Hz) with a relative floor
+    # so stopband filter residuals cannot create a false lag=0 spike.
+    freqs = np.fft.rfftfreq(n_fft, d=1.0 / float(sample_rate))
+    band_mask = (freqs >= 150.0) & (freqs <= 4000.0)
+    mag = np.abs(cross)
+    band_peak = float(np.max(mag[band_mask])) if np.any(band_mask) else 0.0
+    if band_peak <= 0.0:
+        return 0.0, 0.0
+    rel_floor = max(1e-10, 1e-4 * band_peak)
+    cross_phat = np.zeros_like(cross)
+    cross_phat[band_mask] = cross[band_mask] / (mag[band_mask] + rel_floor)
+    cc = np.fft.irfft(cross_phat, n=n_fft)
 
-    if coarse_center_samples is not None:
-        fine_radius = int(0.080 * sample_rate)
-        mask = (np.abs(lags) <= max_lag_samples) & (
-            np.abs(lags - coarse_center_samples) <= fine_radius
-        )
-    else:
-        mask = np.abs(lags) <= max_lag_samples
-
-    if not np.any(mask):
-        mask = np.abs(lags) <= max_lag_samples
-    if not np.any(mask):
+    max_lag_samples = min(int(max_lag_sec * sample_rate), (n_fft // 2) - 1)
+    if max_lag_samples < 1:
         return 0.0, 0.0
 
-    corr_window = corr[mask]
-    lags_window = lags[mask]
-    best_idx = int(np.argmax(corr_window))
+    cc_window = np.concatenate([cc[n_fft - max_lag_samples :], cc[: max_lag_samples + 1]])
+    lags_window = np.arange(-max_lag_samples, max_lag_samples + 1)
+
+    best_idx = int(np.argmax(cc_window))
+    peak_val = float(cc_window[best_idx])
+    peak_z = (peak_val - float(np.mean(cc_window))) / (float(np.std(cc_window)) + 1e-9)
+
+    if peak_z < min_peak_z:
+        return 0.0, round(peak_z, 4)
+
     best_lag_samples = int(lags_window[best_idx])
-    peak_corr = float(corr_window[best_idx])
-
     offset_ms = (best_lag_samples / float(sample_rate)) * 1000.0
-    return round(offset_ms, 2), round(peak_corr, 4)
+    return round(offset_ms, 2), round(peak_z, 4)
 
 
 def evaluate_phone_track(
@@ -286,29 +265,13 @@ def _align_tracks(
     return w, p
 
 
-def _normalize_speech_level(
-    samples: np.ndarray,
-    sample_rate: int = SAMPLE_RATE_HZ,
-    target_dbfs: float = -18.0,
-) -> tuple[np.ndarray, float]:
-    """Apply 80 Hz highpass and normalize active speech RMS to target dBFS."""
-    hp = _highpass(samples, 80.0, sample_rate)
-    speech = _bandpass(hp, 300.0, 3400.0, sample_rate)
-    frame_len = int(0.020 * sample_rate)
-    n_frames = len(speech) // frame_len
-    if n_frames >= 4:
-        trimmed = speech[: n_frames * frame_len].reshape(n_frames, frame_len)
-        frame_rms = np.sqrt(np.mean(trimmed * trimmed, axis=1))
-        noise_floor = max(float(np.percentile(frame_rms, 15)), 1e-5)
-        speech_rms = max(float(np.percentile(frame_rms, 90)), noise_floor)
-    else:
-        noise_floor = 1e-5
-        speech_rms = max(float(np.sqrt(np.mean(speech * speech))), 1e-5)
-
-    target_rms = 10.0 ** (target_dbfs / 20.0)
-    gain = min(12.0, target_rms / max(speech_rms, 1e-4))
-    normalized = np.clip(hp * gain, -0.98, 0.98)
-    return normalized, noise_floor * gain
+def _frame_noise_floor(speech_band: np.ndarray, frame_len: int) -> float:
+    n_frames = len(speech_band) // frame_len
+    if n_frames < 4:
+        return 1e-4
+    trimmed = speech_band[: n_frames * frame_len].reshape(n_frames, frame_len)
+    rms = np.sqrt(np.mean(trimmed * trimmed, axis=1))
+    return max(float(np.percentile(rms, 15)), 1e-4)
 
 
 def switch_dominant_mic_pcm(
@@ -317,11 +280,14 @@ def switch_dominant_mic_pcm(
     sync_offset_ms: float,
     sample_rate: int = SAMPLE_RATE_HZ,
     default_phone: bool = True,
+    watch_snr_db: float | None = None,
+    phone_snr_db: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Combine two aligned tracks by switching cleanly to only ONE dominant mic at a time.
+    """Combine aligned tracks by switching cleanly to ONLY ONE dominant mic at a time.
 
-    Uses 20 ms frames, ~240 ms hysteresis (80 ms fast-switch when active mic is silent),
-    and 40 ms raised-cosine crossfades so echo and comb-filtering doubling cannot occur.
+    Uses 40 ms frames, ~300 ms hysteresis (120 ms fast-switch when active mic is silent),
+    and 50 ms raised-cosine crossfades using SNR-weighted speech-band energy without
+    boosting quiet noise prior to switching.
     Returns `(mixed_pcm_float32, active_track_per_frame)` where `0=watch`, `1=phone`.
     """
     w_aln, p_aln = _align_tracks(watch_pcm, phone_pcm, sync_offset_ms, sample_rate)
@@ -329,13 +295,16 @@ def switch_dominant_mic_pcm(
     if n_samples == 0:
         return np.zeros(0, dtype=np.float32), np.zeros(0, dtype=np.int8)
 
-    w_norm, w_noise = _normalize_speech_level(w_aln, sample_rate)
-    p_norm, p_noise = _normalize_speech_level(p_aln, sample_rate)
+    w_hp = _highpass(w_aln, 80.0, sample_rate)
+    p_hp = _highpass(p_aln, 80.0, sample_rate)
 
-    w_speech = _bandpass(w_norm, 300.0, 3400.0, sample_rate)
-    p_speech = _bandpass(p_norm, 300.0, 3400.0, sample_rate)
+    w_speech = _bandpass(w_hp, 300.0, 3400.0, sample_rate)
+    p_speech = _bandpass(p_hp, 300.0, 3400.0, sample_rate)
 
-    frame_len = int(0.020 * sample_rate)  # 20 ms
+    frame_len = int(0.040 * sample_rate)  # 40 ms
+    w_noise = _frame_noise_floor(w_speech, frame_len)
+    p_noise = _frame_noise_floor(p_speech, frame_len)
+
     n_frames = max(1, (n_samples + frame_len - 1) // frame_len)
     pad_len = n_frames * frame_len - n_samples
     w_pad = np.pad(w_speech, (0, pad_len)) if pad_len else w_speech
@@ -344,28 +313,29 @@ def switch_dominant_mic_pcm(
     w_rms = np.sqrt(np.mean(w_pad.reshape(n_frames, frame_len) ** 2, axis=1))
     p_rms = np.sqrt(np.mean(p_pad.reshape(n_frames, frame_len) ** 2, axis=1))
 
-    w_excess = w_rms / max(w_noise, 1e-5)
-    p_excess = p_rms / max(p_noise, 1e-5)
+    w_snr_weight = 1.0 + 0.03 * max(0.0, watch_snr_db or 0.0)
+    p_snr_weight = 1.0 + 0.03 * max(0.0, phone_snr_db or 0.0)
+    w_score = (w_rms / w_noise) * w_snr_weight
+    p_score = (p_rms / p_noise) * p_snr_weight
 
     active = 1 if default_phone else 0
-    # If one track starts with speech while the other is zero-padded silence, pick the live one
-    if w_excess[0] > 2.5 and p_excess[0] < 1.2:
+    if w_score[0] > 2.5 and p_score[0] < 1.2:
         active = 0
-    elif p_excess[0] > 2.5 and w_excess[0] < 1.2:
+    elif p_score[0] > 2.5 and w_score[0] < 1.2:
         active = 1
 
     choices = np.empty(n_frames, dtype=np.int8)
     hold_count = 0
-    hysteresis_frames = 12  # ~240 ms
-    fast_switch_frames = 4  # ~80 ms when current mic is near silence
+    hysteresis_frames = 8  # ~320 ms
+    fast_switch_frames = 3  # ~120 ms when current mic is near silence
 
     for idx in range(n_frames):
-        cur_ex = p_excess[idx] if active == 1 else w_excess[idx]
-        oth_ex = w_excess[idx] if active == 1 else p_excess[idx]
+        cur_sc = p_score[idx] if active == 1 else w_score[idx]
+        oth_sc = w_score[idx] if active == 1 else p_score[idx]
 
-        if oth_ex > cur_ex * 1.35 and oth_ex > 1.8:
+        if oth_sc > cur_sc * 1.35 and oth_sc > 1.8:
             hold_count += 1
-            needed = fast_switch_frames if cur_ex < 1.4 else hysteresis_frames
+            needed = fast_switch_frames if cur_sc < 1.4 else hysteresis_frames
             if hold_count >= needed:
                 active = 1 - active
                 hold_count = 0
@@ -373,14 +343,13 @@ def switch_dominant_mic_pcm(
             hold_count = 0
         choices[idx] = active
 
-    # Build sample-level gain masks with 40 ms raised-cosine crossfades only at transitions
     gain_phone = np.zeros(n_samples, dtype=np.float64)
     for idx, ch in enumerate(choices):
         s = idx * frame_len
         e = min(n_samples, s + frame_len)
         gain_phone[s:e] = float(ch)
 
-    fade_samples = min(int(0.040 * sample_rate), n_samples)
+    fade_samples = min(int(0.050 * sample_rate), n_samples)  # 50 ms raised-cosine crossfade
     if fade_samples >= 4:
         transitions = np.where(np.diff(choices) != 0)[0]
         for tr_idx in transitions:
@@ -395,12 +364,12 @@ def switch_dominant_mic_pcm(
                 gain_phone[start:end] = start_val + (target_val - start_val) * ramp
 
     gain_watch = 1.0 - gain_phone
-    mixed = np.clip(w_norm * gain_watch + p_norm * gain_phone, -0.98, 0.98)
+    mixed = np.clip(w_hp * gain_watch + p_hp * gain_phone, -0.98, 0.98)
     return mixed.astype(np.float32), choices
 
 
 class AudioMixer:
-    """Orchestrates decoding, quality evaluation, sync alignment, and dominant-mic mixing."""
+    """Orchestrates decoding, quality evaluation, GCC-PHAT sync, and dominant-mic mixing."""
 
     def __init__(self, min_phone_snr_db: float = 6.0, sync_max_lag_sec: float = 10.0) -> None:
         self.min_phone_snr_db = min_phone_snr_db
@@ -439,7 +408,7 @@ class AudioMixer:
             )
 
             if discarded_reason is not None:
-                await self._render_single(watch_path, mix_path, sample_rate=16000)
+                await self._render_single(watch_path, mix_path)
                 return MixResult(
                     selected_track="watch",
                     mix_audio_path=mix_path,
@@ -464,6 +433,8 @@ class AudioMixer:
                 sync_offset_ms,
                 SAMPLE_RATE_HZ,
                 default_phone,
+                watch_metrics.speech_snr_db,
+                phone_metrics.speech_snr_db,
             )
             await self._encode_pcm_to_m4a(mixed_pcm, mix_path)
             duration_sec = round(len(mixed_pcm) / float(SAMPLE_RATE_HZ), 3)
@@ -479,7 +450,7 @@ class AudioMixer:
 
         if watch_path is not None:
             assert watch_metrics is not None
-            await self._render_single(watch_path, mix_path, sample_rate=16000)
+            await self._render_single(watch_path, mix_path)
             return MixResult(
                 selected_track="watch",
                 mix_audio_path=mix_path,
@@ -491,7 +462,7 @@ class AudioMixer:
             )
 
         assert phone_path is not None and phone_metrics is not None
-        await self._render_single(phone_path, mix_path, sample_rate=48000)
+        await self._render_single(phone_path, mix_path)
         return MixResult(
             selected_track="phone",
             mix_audio_path=mix_path,
@@ -502,25 +473,21 @@ class AudioMixer:
             phone_discarded_reason="watch_missing",
         )
 
-    async def _render_single(self, src_path: Path, dst_path: Path, sample_rate: int) -> None:
-        norm_fmt = (
-            f"aresample={sample_rate},"
-            f"aformat=sample_rates={sample_rate}:channel_layouts=mono"
-        )
+    async def _render_single(self, src_path: Path, dst_path: Path) -> None:
         await _run_ffmpeg(
             [
                 "-i",
                 str(src_path),
                 "-af",
-                f"{norm_fmt},highpass=f=80,loudnorm=I=-16:TP=-1.5:LRA=11,{norm_fmt}",
+                DYNAUDNORM_FILTER,
                 "-ac",
                 "1",
                 "-ar",
-                str(sample_rate),
+                "48000",
                 "-c:a",
                 "aac",
                 "-b:a",
-                "96k",
+                "128k",
                 str(dst_path),
             ]
         )
@@ -538,7 +505,7 @@ class AudioMixer:
                 "-i",
                 "pipe:0",
                 "-af",
-                "loudnorm=I=-16:TP=-1.5:LRA=11",
+                DYNAUDNORM_FILTER,
                 "-ac",
                 "1",
                 "-ar",
@@ -546,7 +513,7 @@ class AudioMixer:
                 "-c:a",
                 "aac",
                 "-b:a",
-                "96k",
+                "128k",
                 str(dst_path),
             ],
             stdin_bytes=raw_bytes,

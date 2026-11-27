@@ -252,3 +252,38 @@ def test_dominant_mic_switching_prevents_echo_and_doubling() -> None:
     assert np.mean(choices[-len(choices) // 3 :] == 1) > 0.9
     # Dominant-mic switching outputs strictly {0, 1} per frame (never simultaneous amix)
     assert set(np.unique(choices)).issubset({0, 1})
+
+
+def test_gcc_phat_resilient_to_20x_amplitude_burst_and_uncorrelated_noise() -> None:
+    sr = 16000
+    base_watch = generate_speech_band_signal(
+        duration_sec=5.0, sample_rate=sr, delay_sec=0.0, seed=41
+    )
+    # Add a 20x close-up burst at 0.2s..0.4s ONLY on watch
+    burst_watch = base_watch.copy()
+    t_b = np.arange(int(0.2 * sr), dtype=np.float64) / sr
+    burst_watch[int(0.2 * sr) : int(0.4 * sr)] = (
+        0.95 * np.sin(2.0 * np.pi * 700.0 * t_b)
+    ).astype(np.float32)
+
+    # Phone lags watch by -255 ms (phone started earlier -> watch shifted right by +255 ms)
+    phone_early = generate_speech_band_signal(
+        duration_sec=5.0, sample_rate=sr, delay_sec=0.0, seed=41
+    ) * 0.05
+    watch_delayed = np.concatenate(
+        [np.zeros(int(0.255 * sr), dtype=np.float32), burst_watch[:-int(0.255 * sr)]]
+    )
+
+    offset_ms, peak_z = estimate_sync_offset_ms(
+        watch_delayed, phone_early, sample_rate=sr, max_lag_sec=10.0
+    )
+    assert peak_z >= 6.0
+    assert abs(offset_ms - (-255.0)) <= 5.0
+
+    # Uncorrelated random noise tracks -> safe 0.0 ms fallback
+    rng = np.random.default_rng(123)
+    noise_a = rng.normal(0.0, 0.05, size=int(3.0 * sr)).astype(np.float32)
+    noise_b = rng.normal(0.0, 0.05, size=int(3.0 * sr)).astype(np.float32)
+    uncorr_offset, uncorr_z = estimate_sync_offset_ms(noise_a, noise_b, sample_rate=sr)
+    assert uncorr_z < 6.0
+    assert uncorr_offset == 0.0

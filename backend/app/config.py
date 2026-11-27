@@ -39,7 +39,9 @@ class Settings(BaseSettings):
     stt_api_key: str = ""
     stt_api_model: str = "whisper-1"
 
-    diarization_backend: Literal["pyannote", "acoustic", "auto", "mock"] = "auto"
+    diarization_backend: Literal[
+        "wespeaker", "pyannote", "acoustic", "auto", "mock"
+    ] = "auto"
     pyannote_model: str = "pyannote/speaker-diarization-3.1"
     hf_token: str = ""
     diarization_min_speakers: int | None = None

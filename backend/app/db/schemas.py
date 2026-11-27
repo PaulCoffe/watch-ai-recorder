@@ -213,7 +213,9 @@ class RuntimeSettingsUpdateRequest(BaseModel):
     whisper_model: str | None = None
     whisper_language: str | None = None
     whisper_initial_prompt: str | None = None
-    diarization_backend: Literal["pyannote", "acoustic", "auto", "mock"] | None = None
+    diarization_backend: Literal[
+        "wespeaker", "pyannote", "acoustic", "auto", "mock"
+    ] | None = None
     llm_backend: Literal["openai-compatible", "gemini", "disabled"] | None = None
     llm_api_base_url: str | None = None
     llm_model: str | None = None

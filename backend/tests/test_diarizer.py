@@ -9,8 +9,10 @@ from app.config import Settings
 from app.pipeline.diarizer import (
     AcousticDiarizer,
     SpeakerTurn,
+    WeSpeakerOnnxDiarizer,
     align_words_with_turns,
     build_diarizer,
+    compute_kaldi_fbank,
     diarize_pcm_acoustic,
 )
 from app.pipeline.transcriber import WordTiming
@@ -90,11 +92,81 @@ def test_acoustic_diarizer_separates_multiple_speakers(tmp_path: Path) -> None:
     assert len(async_res.speakers) >= 3
 
 
-def test_auto_diarizer_falls_back_to_acoustic_without_hf_token(tmp_path: Path) -> None:
+def test_auto_diarizer_selects_wespeaker_with_acoustic_fallback(tmp_path: Path) -> None:
     diarizer = build_diarizer(
         Settings(data_dir=tmp_path, diarization_backend="auto", hf_token="")
     )
-    assert isinstance(diarizer, AcousticDiarizer)
+    assert isinstance(diarizer, WeSpeakerOnnxDiarizer)
+    assert diarizer.fallback_to_acoustic is True
+
+    # Simulate offline/missing ONNX runtime failure -> graceful fallback to AcousticDiarizer
+    def _fail_load() -> None:
+        raise RuntimeError("offline")
+
+    diarizer._load_session_sync = _fail_load  # type: ignore[method-assign]
+    sr = 16000
+    pcm = _synth_voice(1.5, (150.0, 560.0, 1350.0), sr)
+    wav_path = write_wav_file(tmp_path / "fallback.wav", pcm, sample_rate=sr)
+    res = asyncio.run(diarizer.diarize(wav_path))
+    assert res.backend_used == "acoustic"
+    assert res.speakers == ["SPEAKER_00"]
+
+
+def test_kaldi_fbank_and_wespeaker_onnx_clustering(tmp_path: Path) -> None:
+    sr = 16000
+    pcm = np.concatenate(
+        [
+            _synth_voice(2.2, (130.0, 480.0, 1100.0), sr),
+            _synth_voice(2.2, (260.0, 980.0, 2400.0), sr),
+        ]
+    )
+    feats = compute_kaldi_fbank(pcm[: int(1.5 * sr)], sample_rate=sr)
+    assert feats.ndim == 2 and feats.shape[1] == 80
+    assert feats.dtype == np.float32
+    assert np.allclose(feats.mean(axis=0), 0.0, atol=1e-4)
+
+    wav_path = write_wav_file(tmp_path / "two_speakers.wav", pcm, sample_rate=sr)
+
+    # Mock ONNX session returning orthogonal 256-D embeddings for first vs second half
+    rng = np.random.default_rng(7)
+    emb_a = rng.normal(0.0, 1.0, size=256)
+    emb_b = rng.normal(0.0, 1.0, size=256)
+    emb_b = emb_b - (np.dot(emb_b, emb_a) / np.dot(emb_a, emb_a)) * emb_a
+    call_counter = {"idx": 0}
+
+    class _FakeInput:
+        name = "feats"
+
+    class _FakeOnnxSession:
+        def get_inputs(self):
+            return [_FakeInput()]
+
+        def run(self, _outputs, feed_dict):
+            arr = feed_dict["feats"]
+            assert arr.ndim == 3 and arr.shape[2] == 80
+            idx = call_counter["idx"]
+            call_counter["idx"] += 1
+            vec = emb_a if idx < 3 else emb_b
+            return [vec[None, :].astype(np.float32)]
+
+    diarizer = WeSpeakerOnnxDiarizer(
+        cache_dir=tmp_path / "models",
+        session=_FakeOnnxSession(),
+    )
+    res = asyncio.run(diarizer.diarize(wav_path))
+    assert res.backend_used == "wespeaker"
+    assert res.speakers == ["SPEAKER_00", "SPEAKER_01"]
+    assert len(res.turns) == 2
+    # 0.5s hop sliding windows preserve boundary overlap so rapid transitions mark is_overlap
+    assert res.turns[0].end_sec > res.turns[1].start_sec
+
+    words = [
+        WordTiming("First", 0.2, 0.6),
+        WordTiming("interrupt", 2.1, 2.4),
+        WordTiming("Second", 3.1, 3.6),
+    ]
+    utterances, _, _ = align_words_with_turns(words, res.turns, overlap_min_sec=0.15)
+    assert any(u.is_overlap and "interrupt" in u.text for u in utterances)
 
 
 def test_acoustic_diarizer_keeps_single_speaker_across_mic_tilt() -> None:
