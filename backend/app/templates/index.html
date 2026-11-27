@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="ru">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Watch AI Recorder · Admin</title>
+  <title>Watch AI Recorder · Панель управления</title>
   <style>
     :root {
       --bg: #0d1117;
@@ -280,48 +280,48 @@
     <div class="brand">
       <span>Watch AI Recorder</span>
       <span class="pill">v{{ version }}</span>
-      <span class="pill">STT: {{ whisper_backend }}</span>
-      <span class="pill">Diarize: {{ diarization_backend }}</span>
-      <span class="pill">LLM: {{ llm_backend }}</span>
+      <span class="pill">Распознавание: {{ whisper_backend }}</span>
+      <span class="pill">Диаризация: {{ diarization_backend }}</span>
+      <span class="pill">ИИ: {{ llm_backend }}</span>
     </div>
     <div class="controls">
       {% if auth_required %}
-      <input id="apiTokenInput" type="password" placeholder="API Bearer Token" />
-      <button onclick="saveToken()">Unlock</button>
+      <input id="apiTokenInput" type="password" placeholder="Токен доступа (Bearer Token)" />
+      <button onclick="saveToken()">Войти</button>
       {% else %}
-      <span class="pill">Auth: Dev Bypass</span>
+      <span class="pill">Авторизация: без токена</span>
       {% endif %}
-      <button onclick="loadSessions()">Refresh</button>
+      <button onclick="loadSessions()">Обновить</button>
     </div>
   </header>
 
   <div class="toolbar">
-    <input id="searchInput" type="search" placeholder="Search title, summary, transcript, tags..." onkeydown="if(event.key==='Enter')loadSessions()" />
+    <input id="searchInput" type="search" placeholder="Поиск по заголовку, саммари, тексту, тегам..." onkeydown="if(event.key==='Enter')loadSessions()" />
     <select id="statusFilter" onchange="loadSessions()">
-      <option value="">All Statuses</option>
-      <option value="completed">completed</option>
-      <option value="queued">queued</option>
-      <option value="processing">processing</option>
-      <option value="filtered_noise">filtered_noise</option>
-      <option value="failed">failed</option>
+      <option value="">Все статусы</option>
+      <option value="completed">выполнено</option>
+      <option value="queued">в очереди</option>
+      <option value="processing">обработка</option>
+      <option value="filtered_noise">отсеян шум</option>
+      <option value="failed">ошибка</option>
     </select>
     <select id="sourceFilter" onchange="loadSessions()">
-      <option value="">All Sources</option>
-      <option value="duet">duet</option>
-      <option value="watch_only">watch_only</option>
-      <option value="phone_only">phone_only</option>
-      <option value="plaud_notepin">plaud_notepin</option>
-      <option value="soundcore_work">soundcore_work</option>
+      <option value="">Все источники</option>
+      <option value="duet">Дуэт</option>
+      <option value="watch_only">Только часы</option>
+      <option value="phone_only">Только телефон</option>
+      <option value="plaud_notepin">Plaud NotePin</option>
+      <option value="soundcore_work">Soundcore Work</option>
     </select>
-    <button class="primary" onclick="loadSessions()">Search</button>
+    <button class="primary" onclick="loadSessions()">Найти</button>
   </div>
 
   <div class="layout">
     <aside class="sidebar" id="sessionsList">
-      <div class="empty-state">Loading sessions...</div>
+      <div class="empty-state">Загрузка записей...</div>
     </aside>
     <main class="detail" id="sessionDetail">
-      <div class="empty-state">Select a recording session to inspect audio, speakers, summary, and tasks.</div>
+      <div class="empty-state">Выберите запись слева, чтобы открыть аудио, спикеров, саммари и задачи.</div>
     </main>
   </div>
 
@@ -330,6 +330,33 @@
     const SPEAKER_PALETTE = [
       "#58a6ff", "#3fb950", "#d29922", "#a371f7", "#f778ba", "#39c5cf", "#ffa657"
     ];
+    const STATUS_LABELS = {
+      completed: "Выполнено",
+      queued: "В очереди",
+      processing: "Обработка",
+      filtered_noise: "Отсеян шум",
+      failed: "Ошибка",
+    };
+    const SOURCE_LABELS = {
+      duet: "Дуэт",
+      watch_only: "Только часы",
+      phone_only: "Только телефон",
+      plaud_notepin: "Plaud NotePin",
+      soundcore_work: "Soundcore Work",
+    };
+    const CATEGORY_LABELS = {
+      meeting: "Встреча",
+      note: "Заметка",
+      idea: "Идея",
+      noise: "Шум",
+      other: "Другое",
+    };
+    const TRACK_LABELS = {
+      mix: "Итоговый микс",
+      watch: "Часы",
+      phone: "Телефон",
+    };
+
     let activeSessionId = null;
     let activeSessionData = null;
     let activeTrack = "mix";
@@ -368,7 +395,7 @@
 
     function formatDate(ms) {
       if (!ms) return "";
-      return new Date(ms).toLocaleString();
+      return new Date(ms).toLocaleString("ru-RU");
     }
 
     function formatTimestamp(sec) {
@@ -376,6 +403,22 @@
       const mm = String(Math.floor(total / 60)).padStart(2, "0");
       const ss = String(total % 60).padStart(2, "0");
       return `${mm}:${ss}`;
+    }
+
+    function labelStatus(status) {
+      return STATUS_LABELS[status] || status;
+    }
+
+    function labelSource(source) {
+      return SOURCE_LABELS[source] || source;
+    }
+
+    function labelCategory(cat) {
+      return CATEGORY_LABELS[cat] || cat;
+    }
+
+    function labelTrack(track) {
+      return TRACK_LABELS[track] || track;
     }
 
     function speakerColor(speakerId, speakersList) {
@@ -404,26 +447,26 @@
       try {
         const resp = await fetch(`/api/v1/sessions?${params.toString()}`, { headers: apiHeaders() });
         if (resp.status === 401) {
-          listEl.innerHTML = `<div class="empty-state">Unauthorized. Enter your API Bearer Token above and click Unlock.</div>`;
+          listEl.innerHTML = `<div class="empty-state">Требуется авторизация. Введите токен доступа (Bearer Token) сверху и нажмите «Войти».</div>`;
           return;
         }
         const data = await resp.json();
         if (!data.items || data.items.length === 0) {
-          listEl.innerHTML = `<div class="empty-state">No recording sessions found.</div>`;
+          listEl.innerHTML = `<div class="empty-state">Записей пока нет.</div>`;
           return;
         }
 
         listEl.innerHTML = data.items.map(s => `
           <div class="session-card ${s.session_id === activeSessionId ? 'active' : ''}" onclick="selectSession('${escapeHtml(s.session_id)}')">
             <div class="row-between">
-              <span class="badge badge-${escapeHtml(s.status)}">${escapeHtml(s.status)}</span>
+              <span class="badge badge-${escapeHtml(s.status)}">${escapeHtml(labelStatus(s.status))}</span>
               <div class="controls">
-                ${s.speakers_count > 0 ? `<span class="pill">${s.speakers_count} spk</span>` : ''}
-                <span class="badge badge-source">${escapeHtml(s.source_type)}</span>
+                ${s.speakers_count > 0 ? `<span class="pill">${s.speakers_count} спик.</span>` : ''}
+                <span class="badge badge-source">${escapeHtml(labelSource(s.source_type))}</span>
               </div>
             </div>
             <div class="title">${escapeHtml(s.title || s.session_id)}</div>
-            <div class="muted">${escapeHtml(formatDate(s.started_at_ms))}${s.duration_sec != null ? ` · ${s.duration_sec.toFixed(1)}s` : ''}</div>
+            <div class="muted">${escapeHtml(formatDate(s.started_at_ms))}${s.duration_sec != null ? ` · ${s.duration_sec.toFixed(1)} сек` : ''}</div>
             ${s.summary ? `<div class="muted" style="margin-top:4px;">${escapeHtml(s.summary.slice(0, 110))}${s.summary.length > 110 ? '...' : ''}</div>` : ''}
           </div>
         `).join("");
@@ -432,7 +475,7 @@
           selectSession(data.items[0].session_id);
         }
       } catch (err) {
-        listEl.innerHTML = `<div class="empty-state">Failed to load sessions: ${escapeHtml(err.message)}</div>`;
+        listEl.innerHTML = `<div class="empty-state">Ошибка загрузки записей: ${escapeHtml(err.message)}</div>`;
       }
     }
 
@@ -443,12 +486,12 @@
       activeSessionId = sessionId;
       document.querySelectorAll(".session-card").forEach(el => el.classList.remove("active"));
       const detailEl = document.getElementById("sessionDetail");
-      detailEl.innerHTML = `<div class="empty-state">Loading session ${escapeHtml(sessionId)}...</div>`;
+      detailEl.innerHTML = `<div class="empty-state">Загрузка записи ${escapeHtml(sessionId)}...</div>`;
 
       try {
         const resp = await fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}`, { headers: apiHeaders() });
         if (!resp.ok) {
-          detailEl.innerHTML = `<div class="empty-state">Error loading session (${resp.status}).</div>`;
+          detailEl.innerHTML = `<div class="empty-state">Ошибка загрузки (${resp.status}).</div>`;
           return;
         }
         const s = await resp.json();
@@ -456,7 +499,7 @@
         renderDetail(s);
         loadSessionsHighlightOnly();
       } catch (err) {
-        detailEl.innerHTML = `<div class="empty-state">Error: ${escapeHtml(err.message)}</div>`;
+        detailEl.innerHTML = `<div class="empty-state">Ошибка загрузки: ${escapeHtml(err.message)}</div>`;
       }
     }
 
@@ -474,7 +517,7 @@
     }
 
     async function promptRenameSpeaker(sessionId, speakerId, currentName) {
-      const nextName = window.prompt(`Rename ${speakerId} to:`, currentName);
+      const nextName = window.prompt(`Новое имя для ${speakerId}:`, currentName);
       if (!nextName || !nextName.trim()) return;
       const resp = await fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/speakers`, {
         method: "PATCH",
@@ -486,15 +529,15 @@
         activeSessionData = updated;
         renderDetail(updated);
       } else {
-        alert("Failed to rename speaker.");
+        alert("Не удалось переименовать спикера.");
       }
     }
 
     function renderDetail(s) {
       const tracks = [
-        { key: "mix", label: "Mix", url: s.audio?.mix_url },
-        { key: "watch", label: "Watch", url: s.audio?.watch_url },
-        { key: "phone", label: "Phone", url: s.audio?.phone_url },
+        { key: "mix", label: TRACK_LABELS.mix, url: s.audio?.mix_url },
+        { key: "watch", label: TRACK_LABELS.watch, url: s.audio?.watch_url },
+        { key: "phone", label: TRACK_LABELS.phone, url: s.audio?.phone_url },
       ].filter(t => Boolean(t.url));
 
       if (!tracks.some(t => t.key === activeTrack)) {
@@ -509,7 +552,7 @@
 
       const speakersBarHtml = speakers.length
         ? `<div class="speakers-bar">
-            <button class="icon-btn ${speakerFilterId === null ? 'primary' : ''}" onclick="toggleSpeakerFilter(null)">All (${speakers.length})</button>
+            <button class="icon-btn ${speakerFilterId === null ? 'primary' : ''}" onclick="toggleSpeakerFilter(null)">Все участники (${speakers.length})</button>
             ${speakers.map(sp => {
               const color = speakerColor(sp.speaker_id, speakers);
               const selected = speakerFilterId === sp.speaker_id;
@@ -517,9 +560,9 @@
                 <span class="speaker-chip ${selected ? 'selected' : ''}">
                   <span class="speaker-dot" style="background:${color};"></span>
                   <span style="cursor:pointer;" onclick="toggleSpeakerFilter('${escapeHtml(sp.speaker_id)}')">
-                    ${escapeHtml(sp.display_name)} (${sp.talk_time_sec.toFixed(1)}s)
+                    ${escapeHtml(sp.display_name)} (${sp.talk_time_sec.toFixed(1)} сек)
                   </span>
-                  <button class="icon-btn" title="Rename speaker" onclick="promptRenameSpeaker('${escapeHtml(s.session_id)}', '${escapeHtml(sp.speaker_id)}', '${escapeHtml(sp.display_name)}')">Edit</button>
+                  <button class="icon-btn" title="Переименовать" onclick="promptRenameSpeaker('${escapeHtml(s.session_id)}', '${escapeHtml(sp.speaker_id)}', '${escapeHtml(sp.display_name)}')">Переименовать</button>
                 </span>
               `;
             }).join("")}
@@ -535,20 +578,20 @@
                return `
                  <div class="utt-row" style="border-left-color:${color};">
                    <div class="utt-header">
-                     <button class="ts-btn" title="Seek audio player" onclick="seekAudio(${u.start_sec})">${formatTimestamp(u.start_sec)} – ${formatTimestamp(u.end_sec)}</button>
+                     <button class="ts-btn" title="Перемотать аудио" onclick="seekAudio(${u.start_sec})">${formatTimestamp(u.start_sec)} – ${formatTimestamp(u.end_sec)}</button>
                      <strong style="color:${color};">${escapeHtml(label)}</strong>
-                     ${u.is_overlap ? `<span class="badge badge-overlap">Overlap</span>` : ""}
+                     ${u.is_overlap ? `<span class="badge badge-overlap" title="Реплика с перебиванием">Перебивание</span>` : ""}
                    </div>
                    <div>${escapeHtml(u.text)}</div>
                  </div>
                `;
              }).join("")}
            </div>`
-        : `<div class="transcript-box">${escapeHtml(s.transcript || "No transcript available.")}</div>`;
+        : `<div class="transcript-box">${escapeHtml(s.transcript || "Расшифровка пока недоступна.")}</div>`;
 
       const decisionsHtml = (s.key_decisions || []).length
         ? `<ul>${s.key_decisions.map(d => `<li>${escapeHtml(d)}</li>`).join("")}</ul>`
-        : `<div class="muted">No key decisions extracted.</div>`;
+        : `<div class="muted">Ключевые решения не выделены.</div>`;
 
       const tasksHtml = (s.action_items || []).length
         ? s.action_items.map((t, idx) => `
@@ -557,77 +600,84 @@
               <span class="${t.done ? "task-done" : ""}">${escapeHtml(t.text)}</span>
             </label>
           `).join("")
-        : `<div class="muted">No action items extracted.</div>`;
+        : `<div class="muted">Задачи не обнаружены.</div>`;
+
+      const audioEmptyNote = (s.status === "completed" || s.status === "filtered_noise")
+        ? "Аудио удалено для экономии места."
+        : "Аудиофайлы еще не готовы.";
 
       const detailEl = document.getElementById("sessionDetail");
       detailEl.innerHTML = `
         <div class="panel">
           <div class="row-between" style="flex-wrap: wrap;">
             <div>
-              <h2 style="margin:0 0 6px 0;">${escapeHtml(s.title || "Untitled Recording")}</h2>
+              <h2 style="margin:0 0 6px 0;">${escapeHtml(s.title || "Запись без названия")}</h2>
               <div class="muted">${escapeHtml(formatDate(s.started_at_ms))} · ID: <code>${escapeHtml(s.session_id)}</code></div>
             </div>
             <div class="controls">
-              <span class="badge badge-${escapeHtml(s.status)}">${escapeHtml(s.status)}</span>
-              ${s.category ? `<span class="badge badge-category">${escapeHtml(s.category)}</span>` : ""}
-              <span class="badge badge-source">${escapeHtml(s.source_type)}</span>
+              <span class="badge badge-${escapeHtml(s.status)}">${escapeHtml(labelStatus(s.status))}</span>
+              ${s.category ? `<span class="badge badge-category">${escapeHtml(labelCategory(s.category))}</span>` : ""}
+              <span class="badge badge-source">${escapeHtml(labelSource(s.source_type))}</span>
             </div>
           </div>
-          ${s.error_message ? `<div style="color:var(--red);margin-top:8px;">Error: ${escapeHtml(s.error_message)}</div>` : ""}
+          ${s.error_message ? `<div style="color:var(--red);margin-top:8px;">Ошибка: ${escapeHtml(s.error_message)}</div>` : ""}
+          <h3 style="margin-top:14px;">Телеметрия и метрики</h3>
           <div class="metrics-grid">
-            <span class="pill">Selected: ${escapeHtml(s.audio?.selected_track || "—")}</span>
-            <span class="pill">Speakers: ${speakers.length}</span>
-            <span class="pill">Watch SNR: ${s.audio?.watch_snr_db != null ? s.audio.watch_snr_db + " dB" : "—"}</span>
-            <span class="pill">Phone SNR: ${s.audio?.phone_snr_db != null ? s.audio.phone_snr_db + " dB" : "—"}</span>
-            <span class="pill">Sync Offset: ${s.audio?.sync_offset_ms != null ? s.audio.sync_offset_ms + " ms" : "—"}</span>
-            <span class="pill">In Pocket: ${s.telemetry?.in_pocket ? "Yes" : "No"}</span>
-            <span class="pill">Face Down: ${s.telemetry?.is_flat_face_down ? "Yes" : "No"}</span>
-            ${s.audio?.phone_discarded_reason ? `<span class="pill">Phone Discarded: ${escapeHtml(s.audio.phone_discarded_reason)}</span>` : ""}
-            <span class="pill">Obsidian: ${s.obsidian_exported ? "Exported" : "No"}</span>
+            <span class="pill">Дорожка: ${escapeHtml(s.audio?.selected_track ? labelTrack(s.audio.selected_track) : "-")}</span>
+            <span class="pill">Участников: ${speakers.length}</span>
+            <span class="pill">SNR часов: ${s.audio?.watch_snr_db != null ? s.audio.watch_snr_db + " дБ" : "-"}</span>
+            <span class="pill">SNR телефона: ${s.audio?.phone_snr_db != null ? s.audio.phone_snr_db + " дБ" : "-"}</span>
+            <span class="pill">Синхронизация: ${s.audio?.sync_offset_ms != null ? s.audio.sync_offset_ms + " мс" : "-"}</span>
+            <span class="pill">В кармане: ${s.telemetry?.in_pocket ? "Да" : "Нет"}</span>
+            <span class="pill">Экраном вниз: ${s.telemetry?.is_flat_face_down ? "Да" : "Нет"}</span>
+            ${s.audio?.phone_discarded_reason ? `<span class="pill">Телефон отброшен: ${escapeHtml(s.audio.phone_discarded_reason)}</span>` : ""}
+            <span class="pill">Obsidian: ${s.obsidian_exported ? "Экспортировано" : "Нет"}</span>
           </div>
         </div>
 
         <div class="panel">
-          <h3>Audio Player</h3>
+          <h3>Аудиоплеер</h3>
           ${tracks.length ? `
             <div class="track-tabs">
               ${tracks.map(t => `
-                <button class="track-btn ${t.key === activeTrack ? 'active' : ''}" onclick="switchTrack('${t.key}', '${escapeHtml(t.url)}')">${t.label}</button>
+                <button class="track-btn ${t.key === activeTrack ? 'active' : ''}" data-track="${t.key}" onclick="switchTrack('${t.key}', '${escapeHtml(t.url)}')">${t.label}</button>
               `).join("")}
             </div>
             <audio id="audioPlayer" controls preload="metadata" src="${escapeHtml(audioUrlWithToken(currentTrackObj?.url))}"></audio>
-          ` : `<div class="muted">No audio files ready yet.</div>`}
+          ` : `<div class="muted">${audioEmptyNote}</div>`}
         </div>
 
         <div class="panel">
-          <h3>Summary</h3>
-          <div>${escapeHtml(s.summary || "No summary generated yet.")}</div>
+          <h3>Саммари</h3>
+          <div>${escapeHtml(s.summary || "Саммари еще не сформировано.")}</div>
           <div class="metrics-grid" style="margin-top:10px;">
             ${(s.tags || []).map(tag => `<span class="pill">#${escapeHtml(tag)}</span>`).join("")}
           </div>
         </div>
 
         <div class="panel">
-          <h3>Diarized Transcript ${s.language ? `(${escapeHtml(s.language)})` : ""}</h3>
+          <h3>Участники разговора и полный текст ${s.language ? `(${escapeHtml(s.language)})` : ""}</h3>
           ${transcriptHtml}
         </div>
 
         <div class="panel">
-          <h3>Key Decisions</h3>
+          <h3>Ключевые решения</h3>
           ${decisionsHtml}
         </div>
 
         <div class="panel">
-          <h3>Action Items</h3>
+          <h3>Задачи</h3>
           ${tasksHtml}
         </div>
 
         <div class="panel">
-          <h3>Reprocess Session</h3>
-          <div class="reprocess-row">
-            <input id="reprocessPrompt" type="text" placeholder="Optional custom prompt override..." />
-            <button class="primary" onclick="reprocessSession('${escapeHtml(s.session_id)}')">Reprocess</button>
-          </div>
+          <h3>Переобработка</h3>
+          ${tracks.length ? `
+            <div class="reprocess-row">
+              <input id="reprocessPrompt" type="text" placeholder="Свой промпт..." />
+              <button class="primary" onclick="reprocessSession('${escapeHtml(s.session_id)}')">Запустить заново</button>
+            </div>
+          ` : `<div class="muted">Переобработка недоступна: исходное аудио удалено политикой хранения.</div>`}
         </div>
       `;
     }
@@ -638,10 +688,10 @@
       if (player) {
         const wasPlaying = !player.paused;
         player.src = audioUrlWithToken(rawUrl);
-        if (wasPlaying) player.play();
+        if (wasPlaying) player.play().catch(() => {});
       }
       document.querySelectorAll(".track-btn").forEach(btn => {
-        btn.classList.toggle("active", btn.textContent.toLowerCase() === trackKey);
+        btn.classList.toggle("active", btn.dataset.track === trackKey);
       });
     }
 
@@ -666,6 +716,9 @@
       if (resp.ok) {
         setTimeout(() => selectSession(sessionId), 400);
         setTimeout(() => loadSessions(), 400);
+      } else {
+        const err = await resp.json().catch(() => ({}));
+        alert(err.detail || "Не удалось запустить переобработку.");
       }
     }
 
