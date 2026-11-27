@@ -189,6 +189,44 @@ class KeepAudioPatchRequest(BaseModel):
     keep_audio: bool
 
 
+class RuntimeSettingsResponse(BaseModel):
+    whisper_backend: str
+    whisper_model: str
+    whisper_language: str
+    whisper_initial_prompt: str
+    diarization_backend: str
+    llm_backend: str
+    llm_api_base_url: str
+    llm_model: str
+    llm_system_prompt: str
+    audio_retention_hours: int
+    has_llm_api_key: bool
+    llm_api_key_masked: str
+    has_hf_token: bool
+    hf_token_masked: str
+    has_stt_api_key: bool
+    stt_api_key_masked: str
+
+
+class RuntimeSettingsUpdateRequest(BaseModel):
+    whisper_backend: Literal["faster-whisper", "openai-api", "mock"] | None = None
+    whisper_model: str | None = None
+    whisper_language: str | None = None
+    whisper_initial_prompt: str | None = None
+    diarization_backend: Literal["pyannote", "acoustic", "auto", "mock"] | None = None
+    llm_backend: Literal["openai-compatible", "gemini", "disabled"] | None = None
+    llm_api_base_url: str | None = None
+    llm_model: str | None = None
+    llm_system_prompt: str | None = None
+    audio_retention_hours: int | None = None
+    llm_api_key: str | None = None
+    hf_token: str | None = None
+    stt_api_key: str | None = None
+    clear_llm_api_key: bool = False
+    clear_hf_token: bool = False
+    clear_stt_api_key: bool = False
+
+
 def record_to_summary(record: SessionRecord) -> SessionSummaryItem:
     """Convert ORM SessionRecord to summary list item."""
     tags = [str(t) for t in _safe_json_list(record.tags_json)]

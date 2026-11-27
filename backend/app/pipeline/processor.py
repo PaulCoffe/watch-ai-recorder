@@ -53,6 +53,11 @@ class SessionProcessor:
         else:
             self.exporter = None
 
+    @property
+    def llm(self) -> LLMAnalyzer:
+        """Expose active LLM analyzer instance."""
+        return self.analyzer
+
     async def process_session(
         self,
         session_id: str,

@@ -14,7 +14,8 @@ from app.config import Settings, get_settings
 from app.db.database import init_db
 from app.pipeline.processor import SessionProcessor
 from app.pipeline.retention import cleanup_expired_audio
-from app.routers import health, recordings, sessions, web
+from app.routers import health, recordings, sessions, settings as settings_router, web
+from app.runtime_settings import apply_runtime_overrides
 
 logger = logging.getLogger(__name__)
 
@@ -44,11 +45,13 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
+        apply_runtime_overrides(resolved_settings)
         if not resolved_settings.auth_required:
             logger.warning(
                 "API_TOKEN is empty: Bearer authentication is bypassed (development mode only)."
             )
         engine, session_factory = await init_db(resolved_settings)
+        app_instance.state.settings = resolved_settings
         app_instance.state.engine = engine
         app_instance.state.session_factory = session_factory
         app_instance.state.adapter_registry = get_default_registry()
@@ -56,18 +59,15 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             settings=resolved_settings,
             session_factory=session_factory,
         )
-        sweep_task: asyncio.Task[None] | None = None
-        if resolved_settings.audio_retention_hours >= 0:
-            sweep_task = asyncio.create_task(
-                _retention_sweep_loop(resolved_settings, app_instance)
-            )
+        sweep_task = asyncio.create_task(
+            _retention_sweep_loop(resolved_settings, app_instance)
+        )
         try:
             yield
         finally:
-            if sweep_task is not None:
-                sweep_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await sweep_task
+            sweep_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await sweep_task
             await engine.dispose()
 
     application = FastAPI(
@@ -82,6 +82,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     application.include_router(health.router)
     application.include_router(recordings.router)
     application.include_router(sessions.router)
+    application.include_router(settings_router.router)
     application.include_router(web.router)
     return application
 
