@@ -1,8 +1,11 @@
 """Tests for AudioSourceAdapters, LLM noise filtering, and Obsidian Markdown export."""
 
 import asyncio
+import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from app.adapters.base import RawIngestPayload, SensorTelemetry
@@ -11,6 +14,8 @@ from app.config import Settings
 from app.db.schemas import AudioInfo, SessionDetailResponse, TaskItem, TelemetryInfo
 from app.pipeline.llm import LLMAnalyzer, _extract_json_object
 from app.pipeline.obsidian import ObsidianExporter
+from app.pipeline.transcriber import FasterWhisperTranscriber
+from tests.conftest import generate_speech_band_signal, write_wav_file
 
 
 def test_adapter_registry_and_stage4_skeletons(tmp_path: Path) -> None:
@@ -143,3 +148,55 @@ def test_obsidian_markdown_export(tmp_path: Path) -> None:
     assert "- [x] Verify DataLayer transfer on real watch" in content
     assert "Full transcribed text from watch and phone." in content
     assert "\u2014" not in content  # No em dashes
+
+
+def test_faster_whisper_transcribe_sync_passes_float32_ndarray_on_m4a(tmp_path: Path) -> None:
+    wav_path = write_wav_file(
+        tmp_path / "sample.wav",
+        generate_speech_band_signal(duration_sec=1.5, sample_rate=16000),
+        sample_rate=16000,
+    )
+    m4a_path = tmp_path / "sample.m4a"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-i",
+            str(wav_path),
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-c:a",
+            "aac",
+            str(m4a_path),
+        ],
+        check=True,
+    )
+
+    captured: dict[str, object] = {}
+
+    class _DummyModel:
+        def transcribe(self, audio, **kwargs):
+            captured["audio"] = audio
+            captured["kwargs"] = kwargs
+            words = [
+                SimpleNamespace(word="Hello", start=0.1, end=0.4),
+                SimpleNamespace(word="world", start=0.45, end=0.8),
+            ]
+            seg = SimpleNamespace(text="Hello world", start=0.1, end=0.8, words=words)
+            return [seg], SimpleNamespace(language="en")
+
+    transcriber = FasterWhisperTranscriber(model_size="small", language="en")
+    result = transcriber._transcribe_sync(_DummyModel(), m4a_path)
+
+    audio_arg = captured["audio"]
+    assert isinstance(audio_arg, np.ndarray)
+    assert audio_arg.dtype == np.float32
+    assert audio_arg.ndim == 1
+    assert len(audio_arg) > 16000
+    assert result.text == "Hello world"
+    assert result.language == "en"
+    assert [w.word for w in result.words] == ["Hello", "world"]

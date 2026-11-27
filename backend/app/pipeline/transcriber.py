@@ -1,12 +1,14 @@
 """Speech-to-text transcriber backends with word timestamps and lazy model loading."""
 
 import asyncio
+import subprocess
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import httpx
+import numpy as np
 
 from app.config import Settings
 
@@ -110,9 +112,41 @@ class FasterWhisperTranscriber(BaseTranscriber):
             compute_type=self.compute_type,
         )
 
+    def _decode_audio_sync(self, audio_path: Path) -> np.ndarray:
+        """Decode audio file to 16 kHz mono float32 PCM via ffmpeg (avoids PyAV issues)."""
+        res = subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-v",
+                "error",
+                "-i",
+                str(audio_path),
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-f",
+                "f32le",
+                "pipe:1",
+            ],
+            capture_output=True,
+            check=False,
+        )
+        if res.returncode != 0:
+            err = res.stderr.decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"ffmpeg decode failed ({res.returncode}): {err}")
+        if not res.stdout:
+            return np.zeros(0, dtype=np.float32)
+        return np.frombuffer(res.stdout, dtype=np.float32).copy()
+
     def _transcribe_sync(self, model: Any, audio_path: Path) -> TranscriptResult:
+        audio_np = self._decode_audio_sync(audio_path)
+        if len(audio_np) == 0:
+            return TranscriptResult(text="", language=self.language, words=[])
+
         segments, info = model.transcribe(
-            str(audio_path),
+            audio_np,
             language=self.language,
             vad_filter=True,
             beam_size=5,
