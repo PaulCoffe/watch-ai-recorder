@@ -1,10 +1,15 @@
 # Watch AI Recorder
 
+[![Android CI](https://github.com/PaulCoffe/watch-ai-recorder/actions/workflows/android-ci.yml/badge.svg)](https://github.com/PaulCoffe/watch-ai-recorder/actions/workflows/android-ci.yml)
+[![Backend CI](https://github.com/PaulCoffe/watch-ai-recorder/actions/workflows/backend-ci.yml/badge.svg)](https://github.com/PaulCoffe/watch-ai-recorder/actions/workflows/backend-ci.yml)
+[![Release](https://img.shields.io/github/v/release/PaulCoffe/watch-ai-recorder)](https://github.com/PaulCoffe/watch-ai-recorder/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 [English](#english) | [Русский](#русский)
 
 <a id="english"></a>
 
-Open-source dual-microphone AI voice recorder powered by **Wear OS** (Samsung Galaxy Watch 4/5/6/7 and other Wear OS 3+ watches) paired with an **Android companion smartphone** (e.g. Samsung Galaxy S25) and a modular **FastAPI + Docker** backend.
+**A free, open-source alternative to Plaud NotePin and Limitless Pendant — using the Wear OS watch and Android phone you already own.** Zero monthly subscription, zero vendor cloud lock-in, with dual-mic **GCC-PHAT** acoustic sync, **WeSpeaker** neural speaker diarization, and local **Whisper** transcription.
 
 Press the physical watch button twice to instantly start or stop recording (with haptic feedback only, no lingering UI). Your watch captures close-range voice while your phone automatically evaluates its sensors (table face-down vs. inside a pocket) to record a second high-clarity track in duet mode. Audio is acoustically aligned, SNR-gated, transcribed, summarized into notes and action items, and synced to your chosen destination.
 
@@ -15,32 +20,28 @@ Press the physical watch button twice to instantly start or stop recording (with
 >
 > Covert recording is not legal everywhere, and the rules differ between countries, states, and even types of conversation. If you choose to record without telling others, you take full legal and ethical responsibility for doing so. Please always tell the people around you that a recording is in progress and get their agreement before you begin. A short "I'm recording this meeting to share notes afterwards" is all it takes.
 
+## Why Watch AI Recorder?
+
+| Feature | Watch AI Recorder | Plaud NotePin / Limitless | Stock Watch Voice Recorder |
+| :--- | :---: | :---: | :---: |
+| **Extra Hardware Cost** | **\$0** (uses your Wear OS watch) | \$159–\$199+ | \$0 |
+| **Monthly Subscription** | **\$0** (Self-Hosted or BYOK) | \$10–\$30/mo | \$0 |
+| **Dual-Mic Acoustic Sync (GCC-PHAT)** | Yes (Watch + Phone on desk) | No | No |
+| **Smart Pocket Detection** | Yes (Proximity + Lux + Accel Z) | N/A | No |
+| **Local / Self-Hosted Privacy** | **100% yours** (`Docker` + `SQLite`) | Vendor Cloud | Local file only |
+| **Multi-Speaker Diarization & AI Summary** | Yes (`WeSpeaker` / `pyannote` + LLM) | Cloud only | No |
+
 ---
 
 ## Architecture
 
 The repository is organized into three decoupled components plus shared protocol documentation:
 
-```text
-+-----------------------+    Wearable DataLayer     +------------------------+
-|  wear/ (Wear OS App)  | <-----------------------> | mobile/ (Android App)  |
-|  - Double-press start |  MessageClient: cmd/*     | - MicTriggerActivity   |
-|  - Instant finish()   |  ChannelClient: audio/*   | - Pocket/Table sensors |
-|  - Haptic 1x / 2x     |                           | - Room + WorkManager   |
-|  - AAC .m4a + Wi-Fi   |                           | - 3 Connection Modes   |
-+-----------+-----------+                           +-----------+------------+
-            | (optional direct Wi-Fi fallback)                  |
-            +-------------------------+-------------------------+
-                                      | HTTPS (REST / BYOK / Webhook)
-                                      v
-            +---------------------------------------------------+
-            |        backend/ (FastAPI + Docker Service)        |
-            | - AudioSourceAdapter (Watch/Duet, Stage 4 Pins)   |
-            | - Cross-correlation sync + SNR gating + loudnorm  |
-            | - faster-whisper (local) or external STT API      |
-            | - LLM noise filter, summary & action-item extract |
-            | - SQLite store, Web Admin UI & Obsidian exporter  |
-            +---------------------------------------------------+
+```mermaid
+flowchart LR
+    W["wear/ (Wear OS)<br/>Double-press toggle<br/>1x/2x haptic + .m4a"] <-->|"Wearable DataLayer<br/>MessageClient + ChannelClient"| M["mobile/ (Android)<br/>Pocket/Table sensors<br/>Room + Material 3 UI"]
+    W -.->|"Direct Wi-Fi fallback"| B
+    M -->|"HTTPS<br/>Self-Hosted / BYOK / Webhook"| B["backend/ (FastAPI + Docker)<br/>GCC-PHAT Sync + Smart Mix<br/>Whisper + WeSpeaker + LLM"]
 ```
 
 ### 1. `wear/` (Wear OS App, Kotlin + Wear Compose)
@@ -118,6 +119,8 @@ adb -s <WATCH_IP>:<PORT> install -r watch-ai-recorder-wear-debug.apk
 ## Specifications & Contributing
 
 All module boundaries, Wearable DataLayer paths, JSON payloads, REST API schemas, sensor thresholds, and `AudioSourceAdapter` contracts are defined in [docs/CONTRACTS.md](docs/CONTRACTS.md).
+
+Contributions, device compatibility reports, and localizations are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) and our [good first issues](https://github.com/PaulCoffe/watch-ai-recorder/labels/good%20first%20issue) to get started.
 
 ## License
 
