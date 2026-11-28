@@ -20,6 +20,19 @@ Press the physical watch button twice to instantly start or stop recording (with
 >
 > Covert recording is not legal everywhere, and the rules differ between countries, states, and even types of conversation. If you choose to record without telling others, you take full legal and ethical responsibility for doing so. Please always tell the people around you that a recording is in progress and get their agreement before you begin. A short "I'm recording this meeting to share notes afterwards" is all it takes.
 
+## Demo & Preview
+
+![Watch AI Recorder Dual-Mic Workflow](docs/assets/demo-workflow.gif)
+
+<details>
+<summary>Screenshots: Android Companion App &amp; Self-Hosted Web Admin</summary>
+
+![Android Companion App Preview](docs/assets/mobile-app-preview.png)
+
+![Self-Hosted Web Admin Preview](docs/assets/web-admin-preview.png)
+
+</details>
+
 ## Why Watch AI Recorder?
 
 | Feature | Watch AI Recorder | Plaud NotePin / Limitless | Stock Watch Voice Recorder |
