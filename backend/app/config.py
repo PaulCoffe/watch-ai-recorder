@@ -28,12 +28,14 @@ class Settings(BaseSettings):
     )
     max_upload_mb: int = 200
 
-    whisper_backend: Literal["faster-whisper", "openai-api", "mock"] = "faster-whisper"
+    whisper_backend: Literal["gigaam", "faster-whisper", "openai-api", "mock"] = "faster-whisper"
     whisper_model: str = "small"
     whisper_device: str = "cpu"
     whisper_compute_type: str = "int8"
     whisper_language: str = ""
     whisper_initial_prompt: str = ""
+    gigaam_model: str = "gigaam-v3-e2e-rnnt"
+    gigaam_quantization: str = "int8"
 
     stt_api_base_url: str = ""
     stt_api_key: str = ""

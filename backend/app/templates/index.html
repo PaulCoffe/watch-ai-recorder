@@ -446,6 +446,14 @@
           <textarea id="cfgLlmPrompt" rows="2" placeholder="Необязательный системный промпт по умолчанию..."></textarea>
         </div>
         <div class="form-field">
+          <label for="cfgWhisperBackend">Движок распознавания</label>
+          <select id="cfgWhisperBackend">
+            <option value="gigaam">gigaam (GigaAM v3 E2E-RNN-T, RU)</option>
+            <option value="faster-whisper">faster-whisper (мультиязычный)</option>
+            <option value="openai-api">openai-api</option>
+          </select>
+        </div>
+        <div class="form-field">
           <label for="cfgWhisperModel">Модель Whisper</label>
           <select id="cfgWhisperModel">
             <option value="small">small</option>
@@ -964,6 +972,7 @@
       document.getElementById("cfgLlmModel").value = data.llm_model || "";
       document.getElementById("cfgLlmBaseUrl").value = data.llm_api_base_url || "";
       document.getElementById("cfgLlmPrompt").value = data.llm_system_prompt || "";
+      document.getElementById("cfgWhisperBackend").value = data.whisper_backend || "faster-whisper";
 
       const wSelect = document.getElementById("cfgWhisperModel");
       if (![...wSelect.options].some(o => o.value === data.whisper_model)) {
@@ -1027,6 +1036,7 @@
     async function saveRuntimeSettings() {
       setSettingsStatus("");
       const payload = {
+        whisper_backend: document.getElementById("cfgWhisperBackend").value,
         llm_backend: document.getElementById("cfgLlmBackend").value,
         llm_model: document.getElementById("cfgLlmModel").value.trim(),
         llm_api_base_url: document.getElementById("cfgLlmBaseUrl").value.trim(),

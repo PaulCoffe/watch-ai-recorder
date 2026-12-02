@@ -209,7 +209,7 @@ class RuntimeSettingsResponse(BaseModel):
 
 
 class RuntimeSettingsUpdateRequest(BaseModel):
-    whisper_backend: Literal["faster-whisper", "openai-api", "mock"] | None = None
+    whisper_backend: Literal["gigaam", "faster-whisper", "openai-api", "mock"] | None = None
     whisper_model: str | None = None
     whisper_language: str | None = None
     whisper_initial_prompt: str | None = None

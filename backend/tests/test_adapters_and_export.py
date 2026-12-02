@@ -209,3 +209,57 @@ def test_faster_whisper_transcribe_sync_passes_float32_ndarray_on_m4a(tmp_path: 
     assert result.text == "Hello world"
     assert result.language == "en"
     assert [w.word for w in result.words] == ["Hello", "world"]
+
+
+def test_gigaam_transcriber_vad_segments_and_diarization_alignment(tmp_path: Path) -> None:
+    from app.config import Settings
+    from app.pipeline.diarizer import SpeakerTurn, align_words_with_turns
+    from app.pipeline.transcriber import GigaAMTranscriber, build_transcriber
+
+    built = build_transcriber(
+        Settings(
+            data_dir=tmp_path,
+            whisper_backend="gigaam",
+            gigaam_model="gigaam-v3-e2e-rnnt",
+            gigaam_quantization="int8",
+        )
+    )
+    assert isinstance(built, GigaAMTranscriber)
+
+    wav_path = write_wav_file(
+        tmp_path / "ru_sample.wav",
+        generate_speech_band_signal(duration_sec=3.0, sample_rate=16000),
+        sample_rate=16000,
+    )
+
+    class _DummyVadModel:
+        def recognize(self, audio, sample_rate=16000):
+            assert isinstance(audio, np.ndarray)
+            assert sample_rate == 16000
+            return [
+                SimpleNamespace(start=0.2, end=1.4, text="Проверка связи."),
+                SimpleNamespace(start=1.6, end=2.8, text="Второй спикер."),
+            ]
+
+    class _DummyGigaAM:
+        def with_vad(self, vad, **kwargs):
+            assert vad == "dummy-vad"
+            assert kwargs["threshold"] == 0.25
+            return _DummyVadModel()
+
+    result = built._transcribe_sync(_DummyGigaAM(), "dummy-vad", wav_path)
+    assert result.language == "ru"
+    assert result.text == "Проверка связи. Второй спикер."
+    assert len(result.words) == 4
+    assert result.words[0].start_sec >= 0.2
+    assert result.words[-1].end_sec <= 2.8
+
+    turns = [
+        SpeakerTurn("SPEAKER_00", 0.0, 1.5),
+        SpeakerTurn("SPEAKER_01", 1.5, 3.0),
+    ]
+    utterances, speakers, formatted = align_words_with_turns(result.words, turns)
+    assert len(speakers) == 2
+    assert len(utterances) == 2
+    assert "[00:00] Speaker 1: Проверка связи." in formatted
+    assert "[00:01] Speaker 2: Второй спикер." in formatted

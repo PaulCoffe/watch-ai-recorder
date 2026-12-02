@@ -86,6 +86,43 @@ class MockTranscriber(BaseTranscriber):
         return TranscriptResult(text=self.text, language=self.language, words=words)
 
 
+def _decode_pcm_16k_sync(audio_path: Path) -> np.ndarray:
+    """Decode audio to 16 kHz mono float32 PCM with gentle scalar boost for very quiet clips."""
+    res = subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-i",
+            str(audio_path),
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-f",
+            "f32le",
+            "pipe:1",
+        ],
+        capture_output=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        err = res.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"ffmpeg decode failed ({res.returncode}): {err}")
+    if not res.stdout:
+        return np.zeros(0, dtype=np.float32)
+    audio_np = np.frombuffer(res.stdout, dtype=np.float32).copy()
+    if len(audio_np) > 0:
+        abs_audio = np.abs(audio_np)
+        if float(np.max(abs_audio)) > 1e-5:
+            p95 = float(np.percentile(abs_audio, 95))
+            if 0.0 < p95 < 0.02:
+                gain = min(10.0, 0.05 / p95)
+                audio_np = np.clip(audio_np * gain, -0.98, 0.98).astype(np.float32)
+    return audio_np
+
+
 class FasterWhisperTranscriber(BaseTranscriber):
     """Local faster-whisper transcriber with lazy init and word-level timestamps."""
 
@@ -116,39 +153,7 @@ class FasterWhisperTranscriber(BaseTranscriber):
 
     def _decode_audio_sync(self, audio_path: Path) -> np.ndarray:
         """Decode audio to 16 kHz mono float32 PCM without duplicate dynaudnorm."""
-        res = subprocess.run(
-            [
-                "ffmpeg",
-                "-y",
-                "-v",
-                "error",
-                "-i",
-                str(audio_path),
-                "-ac",
-                "1",
-                "-ar",
-                "16000",
-                "-f",
-                "f32le",
-                "pipe:1",
-            ],
-            capture_output=True,
-            check=False,
-        )
-        if res.returncode != 0:
-            err = res.stderr.decode("utf-8", errors="replace").strip()
-            raise RuntimeError(f"ffmpeg decode failed ({res.returncode}): {err}")
-        if not res.stdout:
-            return np.zeros(0, dtype=np.float32)
-        audio_np = np.frombuffer(res.stdout, dtype=np.float32).copy()
-        if len(audio_np) > 0:
-            abs_audio = np.abs(audio_np)
-            if float(np.max(abs_audio)) > 1e-5:
-                p95 = float(np.percentile(abs_audio, 95))
-                if 0.0 < p95 < 0.02:
-                    gain = min(10.0, 0.05 / p95)
-                    audio_np = np.clip(audio_np * gain, -0.98, 0.98).astype(np.float32)
-        return audio_np
+        return _decode_pcm_16k_sync(audio_path)
 
     def _transcribe_sync(self, model: Any, audio_path: Path) -> TranscriptResult:
         audio_np = self._decode_audio_sync(audio_path)
@@ -290,10 +295,85 @@ class OpenAIWhisperAPITranscriber(BaseTranscriber):
         )
 
 
+class GigaAMTranscriber(BaseTranscriber):
+    """Lightweight ONNX GigaAM v3 E2E-RNN-T transcriber with Silero VAD timestamps."""
+
+    def __init__(
+        self,
+        model_name: str = "gigaam-v3-e2e-rnnt",
+        quantization: str = "int8",
+        language: str = "ru",
+    ) -> None:
+        self.model_name = model_name.strip() or "gigaam-v3-e2e-rnnt"
+        self.quantization = quantization.strip()
+        self.language = language.strip() or "ru"
+        self._model: Any = None
+        self._vad: Any = None
+        self._lock = asyncio.Lock()
+
+    def _load_models_sync(self) -> tuple[Any, Any]:
+        import onnx_asr
+
+        quant: str | None = self.quantization or None
+        model = onnx_asr.load_model(self.model_name, quantization=quant)
+        vad = onnx_asr.load_vad("silero")
+        return model, vad
+
+    def _transcribe_sync(self, model: Any, vad: Any, audio_path: Path) -> TranscriptResult:
+        pcm = _decode_pcm_16k_sync(audio_path)
+        if len(pcm) == 0:
+            return TranscriptResult(text="", language=self.language, words=[])
+
+        vad_model = model.with_vad(
+            vad,
+            threshold=0.25,
+            min_silence_duration_ms=700,
+            speech_pad_ms=400,
+            max_speech_duration_s=22.0,
+        )
+        texts: list[str] = []
+        words: list[WordTiming] = []
+        for seg in vad_model.recognize(pcm, sample_rate=16000):
+            seg_text = str(getattr(seg, "text", "")).strip()
+            if not seg_text:
+                continue
+            seg_start = max(0.0, float(getattr(seg, "start", 0.0)))
+            seg_end = max(seg_start + 0.05, float(getattr(seg, "end", seg_start + 0.5)))
+            texts.append(seg_text)
+            words.extend(_interpolate_segment_words(seg_text, seg_start, seg_end))
+
+        # Short or very quiet clips may miss VAD onset; fall back to direct pass when <= 24s
+        if not texts and len(pcm) <= 24 * 16000:
+            direct_text = str(model.recognize(pcm, sample_rate=16000)).strip()
+            if direct_text:
+                texts.append(direct_text)
+                words.extend(
+                    _interpolate_segment_words(direct_text, 0.0, round(len(pcm) / 16000.0, 3))
+                )
+
+        return TranscriptResult(
+            text=" ".join(texts).strip(),
+            language=self.language,
+            words=words,
+        )
+
+    async def transcribe(self, audio_path: Path) -> TranscriptResult:
+        async with self._lock:
+            if self._model is None or self._vad is None:
+                self._model, self._vad = await asyncio.to_thread(self._load_models_sync)
+        return await asyncio.to_thread(self._transcribe_sync, self._model, self._vad, audio_path)
+
+
 def build_transcriber(settings: Settings) -> BaseTranscriber:
     """Instantiate the configured STT backend."""
     if settings.whisper_backend == "mock":
         return MockTranscriber()
+    if settings.whisper_backend == "gigaam":
+        return GigaAMTranscriber(
+            model_name=settings.gigaam_model,
+            quantization=settings.gigaam_quantization,
+            language=settings.whisper_language or "ru",
+        )
     if settings.whisper_backend == "openai-api":
         return OpenAIWhisperAPITranscriber(
             base_url=settings.stt_api_base_url,

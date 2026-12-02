@@ -133,3 +133,15 @@ def test_settings_masking_permissions_preservation_and_hot_reload(tmp_path: Path
         assert cleared.json()["has_llm_api_key"] is False
         assert cleared.json()["llm_api_key_masked"] == ""
         assert restarted_app.state.processor.llm.api_key == ""
+
+        # Switching speech-to-text backend to gigaam hot-reloads GigaAMTranscriber
+        from app.pipeline.transcriber import GigaAMTranscriber
+
+        giga_resp = client2.put(
+            "/api/v1/settings",
+            headers=headers,
+            json={"whisper_backend": "gigaam", "whisper_language": "ru"},
+        )
+        assert giga_resp.status_code == 200
+        assert giga_resp.json()["whisper_backend"] == "gigaam"
+        assert isinstance(restarted_app.state.processor.transcriber, GigaAMTranscriber)
